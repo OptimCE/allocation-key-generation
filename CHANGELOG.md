@@ -8,8 +8,20 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Removed
+
+- `POST /generation/save`. A generated key is saved through crm-backend's `POST /keys`,
+  which evaluates it as any other key. This service no longer writes in the CRM's keys.
+
 ### Fixed
 
+- Sorting the generated keys by surplus sorts them.
+- A first column of dates in an uploaded file no longer becomes a participant. It is
+  known by its name (`timestamp`, `date`, `datetime`, `horodatage`, `date/heure`,
+  `datum`) or because most of its cells are dates.
+- An empty or non-numeric cell in an uploaded file fails the generation with
+  `FILE_NON_NUMERIC_VALUE`, naming the column and the row. The solver used to get
+  it, and failed with an error about itself or found a meaningless key.
 - OLAGSA no longer gets its solver process OOM-killed on long periods. The
   allocation is now a vector times one production row, compiled without DPP, so
   memory grows linearly with participants × timesteps: 20 meters over 92 days of
@@ -60,6 +72,32 @@ and this project adheres to
 
 ### Added
 
+- Option "Standard keys only" (`standard_only`), on by default for both algorithms:
+  only keys the community's regulator considers standard are generated. The rules are
+  read from the shared `reference/key-rules.json` (`KEY_RULES_CONFIG_PATH`), which the
+  worker needs to start. brute_force then gives 3, 9 or 27 keys, and OLAGSA one key,
+  whose shares are the same at every iteration: its advanced options have no effect.
+- The list of generated keys gives their iterations and shares, so that the app can
+  have them evaluated.
+- `POST /` accepts a `column_mapping`: which column of the file each participant
+  is, and which columns are the production, summed row by row. The file's headers
+  no longer have to be the participants' names, so the files of RESA and ORES can
+  be used, through the canonical CSV the CRM makes of them. Only the mapped columns
+  become participants, under the names given.
+  `injection_name` is then optional and ignored; without a mapping nothing
+  changes. Refusals are errors 2025 to 2027, before the file is stored. The new
+  `GET /generation/{id_generation}` returns the mapping.
+  Run `scripts/sql/migrations/004_column_mapping.sql` before deploying.
+- A generation whose file cannot be used carries a code the web app can translate,
+  `error_code` and `error_params`, beside the technical `error_message`:
+  `FILE_UNSUPPORTED_FORMAT`, `FILE_EMPTY`, `FILE_INJECTION_COLUMN_NOT_FOUND`,
+  `FILE_CONSUMER_COLUMNS_MISSING`, `FILE_NON_NUMERIC_VALUE`, `FILE_UNREADABLE`.
+- Uploaded CSV files may use semicolons or tabs, decimal commas, a UTF-8 BOM or
+  the Windows-1252 code page, and start with `#` comment lines. A line whose other
+  fields are filled is no comment but the header (`#id;A;P`).
+- `1.234` is refused in a file that writes `0,5` elsewhere, and `1,234` in one that
+  writes `0.5`: it could be a thousand times more (`FILE_NON_NUMERIC_VALUE`).
+- README: the file format, in full.
 - A limit of 400,000 participants × timesteps per generation (error 2024,
   translated in en/fr/de/nl), checked by the CRM preview and `POST /from-crm`,
   by `POST /` from a count of the uploaded file's rows and columns, and by the
@@ -68,5 +106,13 @@ and this project adheres to
 
 ### Changed
 
+- A pro rata iteration is reported as such (`-1` for each participant). It used to be
+  reported as fixed shares, the average over the period, so the saved key did not leave
+  the surplus announced.
+- The name of a brute_force key gives, for each iteration, its percentage of the
+  injection still available: `(1.0,1.0)` where it said `(1.0,0.0)`.
+- The surplus of a key is what its last iteration leaves. It used to be the sum over
+  the iterations, which counts the same energy several times. This also corrects the
+  figure shown for the keys already generated; nothing stored is changed.
 - The test workflow installs `requirements/all.txt`, like the lint workflow, so
   tests that need the worker's numerical stack (cvxpy, openpyxl) run in CI.

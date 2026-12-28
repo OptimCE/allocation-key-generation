@@ -13,6 +13,7 @@ from collections.abc import Callable
 
 import numpy as np
 
+from ....base import PRORATA_SHARE, KeyType
 from .iteration import Iteration
 from .node import Node
 
@@ -43,30 +44,27 @@ def egalitaire(iteration: Iteration) -> tuple[Node, Iteration]:
     return Node(name="egalitaire", summary=iteration.summary()), iteration
 
 
-def prorata_total(iteration: Iteration) -> tuple[Node, Iteration]:
+def shares_of_total_consumption(iteration: Iteration) -> tuple[float, ...]:
+    """Each consumer's share of what they all consume over the whole period."""
     iteration.compute_consumption_total()
-    profile = _energy_profile(iteration)
-
     if iteration.consumption_total == 0:
         # No demand: assign everything to the first consumer to avoid
         # division by zero (matches legacy fallback).
-        first = iteration.consumers[0]
-        first.energy_allocated_percentage = 1.0
-        first.energy_allocated = profile * 1.0
-        first.compute_energy_allocated_consumed()
-        first.compute_residual_volume_and_surplus()
-        for c in iteration.consumers[1:]:
-            c.energy_allocated_percentage = 0.0
-            c.energy_allocated = np.zeros_like(profile)
-            c.compute_energy_allocated_consumed()
-            c.compute_residual_volume_and_surplus()
-    else:
-        for c in iteration.consumers:
-            share = float(np.sum(c.consumption)) / iteration.consumption_total
-            c.energy_allocated_percentage = share
-            c.energy_allocated = profile * share
-            c.compute_energy_allocated_consumed()
-            c.compute_residual_volume_and_surplus()
+        return (1.0,) + (0.0,) * (len(iteration.consumers) - 1)
+    return tuple(
+        float(np.sum(c.consumption)) / iteration.consumption_total for c in iteration.consumers
+    )
+
+
+def prorata_total(iteration: Iteration) -> tuple[Node, Iteration]:
+    """Fixed shares, in proportion to the total consumptions: a fixed specific key."""
+    shares = iteration.specific_shares or shares_of_total_consumption(iteration)
+    profile = _energy_profile(iteration)
+    for c, share in zip(iteration.consumers, shares, strict=True):
+        c.energy_allocated_percentage = share
+        c.energy_allocated = profile * share
+        c.compute_energy_allocated_consumed()
+        c.compute_residual_volume_and_surplus()
 
     iteration.compute_surplus()
     iteration.compute_surplus_total()
@@ -80,7 +78,7 @@ def prorata(iteration: Iteration) -> tuple[Node, Iteration]:
 
     # Reset per-time-step state and mark as time-varying.
     for c in consumers:
-        c.energy_allocated_percentage = -1.0
+        c.energy_allocated_percentage = PRORATA_SHARE
         c.energy_allocated_percentage_time = np.zeros(T)
         c.energy_allocated = np.zeros(T)
 
@@ -114,3 +112,10 @@ ALGOS: dict[str, Callable[[Iteration], tuple[Node, Iteration]]] = {
 }
 
 ALGO_NAMES: list[str] = ["egalitaire", "prorata_total", "prorata"]
+
+# What each one is to a regulator.
+KEY_TYPES: dict[str, KeyType] = {
+    "egalitaire": KeyType.EGALITARIAN,
+    "prorata_total": KeyType.SPECIFIC,
+    "prorata": KeyType.PRORATA,
+}

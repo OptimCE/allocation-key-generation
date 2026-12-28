@@ -72,18 +72,23 @@ class GenerationRepository:
     async def get_allocation_keys_list(
         self, id: int, page: int, page_size: int, query_param: dict
     ) -> tuple[list[AllocationKeyGeneratedModel], int]:
-        surplus_subq = (
-            select(
-                IterationGeneratedModel.id_allocation_key,
-                func.coalesce(func.sum(IterationGeneratedModel.surplus_total), 0).label("surplus"),
-            )
-            .group_by(IterationGeneratedModel.id_allocation_key)
-            .subquery()
+        # What the key leaves in the end: its last iteration's surplus.
+        surplus = (
+            select(IterationGeneratedModel.surplus_total)
+            .where(IterationGeneratedModel.id_allocation_key == AllocationKeyGeneratedModel.id)
+            .order_by(IterationGeneratedModel.number.desc())
+            .limit(1)
+            .correlate(AllocationKeyGeneratedModel)
+            .scalar_subquery()
         )
 
         stmt = (
             select(AllocationKeyGeneratedModel)
-            .options(selectinload(AllocationKeyGeneratedModel.iterations))
+            .options(
+                selectinload(AllocationKeyGeneratedModel.iterations).selectinload(
+                    IterationGeneratedModel.consumers
+                )
+            )
             .where(AllocationKeyGeneratedModel.id_generation == id)
         )
         stmt = with_community_scope(stmt, AllocationKeyGeneratedModel)
@@ -95,7 +100,7 @@ class GenerationRepository:
             sort_map = {
                 "id": AllocationKeyGeneratedModel.id,
                 "name": AllocationKeyGeneratedModel.name,
-                "surplus": surplus_subq.c.surplus,
+                "surplus": surplus,
             }
             sort_clauses = []
             for key, column in sort_map.items():

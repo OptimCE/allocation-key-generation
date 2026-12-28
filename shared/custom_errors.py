@@ -54,6 +54,15 @@ class _GenerationErrors:
     # (shared/problem_size.py). Either source: CRM pre-flight or file upload.
     PROBLEM_TOO_LARGE = Error(code=2024, key="ERRORS.GENERATION.PROBLEM_TOO_LARGE")
 
+    # --- Column mapping of an uploaded file (shared/column_mapping.py) ------
+    INVALID_COLUMN_MAPPING = Error(code=2025, key="ERRORS.GENERATION.INVALID_COLUMN_MAPPING")
+    # {columns}
+    COLUMN_MAPPED_TWICE = Error(code=2026, key="ERRORS.GENERATION.COLUMN_MAPPED_TWICE")
+    # Neither injection_name nor column_mapping: nothing says what is produced.
+    INJECTION_NAME_REQUIRED = Error(code=2027, key="ERRORS.GENERATION.INJECTION_NAME_REQUIRED")
+
+    GET_GENERATION = Error(code=2028, key="ERRORS.GENERATION.GET_GENERATION")
+
 
 class _Errors:
     auth = _AuthErrors()

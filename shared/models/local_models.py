@@ -32,8 +32,16 @@ class GenerationModel(LocalBase):
     file_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Name of the column inside the uploaded file that holds the shared
-    # production profile (the "injection"). Shared across all algorithms.
+    # production profile (the "injection"). Shared across all algorithms. Null
+    # when column_mapping says it.
     injection_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Which column of the file is what (shared.column_mapping.ColumnMapping).
+    # Null when every column but the injection one is a participant, named by its
+    # header. none_as_null: ck_generation_source tests it, and JSON's null is not
+    # SQL's.
+    column_mapping: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
 
     # CRM only. The sharing operation and the inclusive Brussels-local date
     # range read out of meter_consumption. Plain columns, never FKs — the CRM
@@ -58,6 +66,12 @@ class GenerationModel(LocalBase):
     # Populated by the worker on failure so the UI can surface the cause
     # without needing to hit logs. Nullable because success rows have none.
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set beside error_message when the uploaded file is what failed: a
+    # shared.const.FileErrorCode and what its translation names (columns, row).
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_params: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
     # Non-blocking findings from the CRM pre-flight — currently the meters that
     # had gaps in the period and were zero-filled. Persisted rather than only
     # shown before launch, so the manager can still see it on the finished run.
@@ -83,7 +97,9 @@ class AllocationKeyGeneratedModel(LocalBase):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(String(255), nullable=False)
 
-    # Denormalised total surplus across all iterations of this key.
+    # What the key leaves in the end, i.e. the last iteration's surplus. Rows written before
+    # 2026-12 hold the sum over the iterations, which counts the same energy several times:
+    # the API reads the iterations.
     # Used by ``PartialAllocationKeyGenerated`` for listing/sorting without
     # having to load the iteration subtree.
     surplus_total: Mapped[float] = mapped_column(Float, nullable=False)

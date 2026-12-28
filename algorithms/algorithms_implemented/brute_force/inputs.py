@@ -1,9 +1,9 @@
 from pydantic import Field
 
-from ...base import AlgorithmInput
+from ...base import KeyGenerationInput
 
 
-class BruteForceInput(AlgorithmInput):
+class BruteForceInput(KeyGenerationInput):
     iterations: int = Field(
         ...,
         title="PARAMETERS.BRUTE_FORCE.ITERATIONS.TITLE",

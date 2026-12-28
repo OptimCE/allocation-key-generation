@@ -69,6 +69,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import BrokenExecutor, Executor
+from typing import Any
 
 from nats.aio.msg import Msg
 from nats.js import JetStreamContext
@@ -81,15 +82,19 @@ from algorithms.base import (
     AlgorithmMetadata,
     AlgorithmRawData,
     AlgorithmResult,
+    KeyGenerationInput,
+    StandardKeys,
 )
 from algorithms.registry import registry
 from core import metrics as app_metrics
 from core import storage
 from core.database.database import AsyncSessionCRMFactory, AsyncSessionLocalFactory
 from core.queue.helper import Event, subscribe_durable
-from shared import crm_preflight, crm_timeseries, data_loading, problem_size
-from shared.const import DataSource, GenerationStatus
+from shared import crm_preflight, crm_timeseries, data_loading, key_rules, problem_size
+from shared.column_mapping import ColumnMapping
+from shared.const import DataSource, FileErrorCode, GenerationStatus
 from shared.crm_meter_repository import CrmMeterRepository
+from shared.crm_repository import CRMRepository
 from shared.models.local_models import GenerationModel
 from worker import persistence
 
@@ -152,6 +157,8 @@ class _GenerationSnapshot:
     inputs: dict
     id_community: int
     status: int
+    # FILE only, and only when the upload came with one (ColumnMapping, as stored).
+    column_mapping: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -460,6 +467,19 @@ async def _process(
         await persistence.save_failure(generation_id, f"invalid_inputs: {exc.errors()[:5]}")
         return _Terminal(storage_key=snapshot.file_storage_key)
 
+    # ---- Step 4b: what the regulator calls a standard key --------------
+    standard: StandardKeys | None = None
+    if isinstance(algo_input, KeyGenerationInput) and algo_input.standard_only:
+        standard = await _read_standard_keys(snapshot.id_community)
+        limit = standard.max_iterations if standard else None
+        if limit is not None and algo_input.iterations > limit:
+            await persistence.save_failure(
+                generation_id,
+                f"too_many_iterations: {algo_input.iterations} asked for, a standard key has "
+                f"{limit} at most",
+            )
+            return _Terminal(storage_key=snapshot.file_storage_key)
+
     # ---- Step 5: run the algorithm (no DB session held) ----------------
     try:
         impl_cls = registry.implementation(meta.name)
@@ -472,7 +492,7 @@ async def _process(
     start = time.perf_counter()
     try:
         result = await _run_algorithm(
-            meta.name, impl_cls, algo_input, raw_data, executor, semaphore
+            meta.name, impl_cls, algo_input, raw_data, standard, executor, semaphore
         )
     except _SolverCrashError as exc:
         app_metrics.generation_duration.record(
@@ -544,6 +564,7 @@ async def _run_algorithm(
     impl_cls: type[Algorithm],
     algo_input: AlgorithmInput,
     raw_data: AlgorithmRawData,
+    standard: StandardKeys | None,
     executor: Executor | None,
     semaphore: asyncio.Semaphore | None,
 ) -> AlgorithmResult:
@@ -557,16 +578,12 @@ async def _run_algorithm(
     seam the tests use.
     """
     if executor is None:
-        return await impl_cls().run(algo_input, raw_data)
+        return await impl_cls().run(algo_input, raw_data, standard)
     loop = asyncio.get_running_loop()
     try:
-        if semaphore is None:
+        async with semaphore or contextlib.nullcontext():
             return await loop.run_in_executor(
-                executor, _run_algorithm_subprocess, algo_name, algo_input, raw_data
-            )
-        async with semaphore:
-            return await loop.run_in_executor(
-                executor, _run_algorithm_subprocess, algo_name, algo_input, raw_data
+                executor, _run_algorithm_subprocess, algo_name, algo_input, raw_data, standard
             )
     except BrokenExecutor as exc:
         # A pool worker died abnormally (OOM kill, native crash in the
@@ -581,6 +598,7 @@ def _run_algorithm_subprocess(
     algo_name: str,
     inputs: AlgorithmInput,
     raw_data: AlgorithmRawData,
+    standard: StandardKeys | None,
 ) -> AlgorithmResult:
     """Top-level, picklable entry executed inside a solver pool process.
 
@@ -588,11 +606,21 @@ def _run_algorithm_subprocess(
     run ``autodiscover(load_implementations=True)`` in this process, so the
     implementation is registered here. ``run`` is declared async but does
     pure CPU work with no real awaits, so a throwaway event loop drives it.
-    Inputs (pydantic), ``raw_data`` (numpy arrays + names) and the result
+    Inputs (pydantic), ``raw_data`` (numpy arrays + names), ``standard`` and the result
     are all picklable, so they cross the process boundary cleanly.
     """
     impl_cls = registry.implementation(algo_name)
-    return asyncio.run(impl_cls().run(inputs, raw_data))
+    return asyncio.run(impl_cls().run(inputs, raw_data, standard))
+
+
+async def _read_standard_keys(id_community: int) -> StandardKeys | None:
+    """What the community's regulator calls a standard key; None when it has no rules."""
+    try:
+        async with AsyncSessionCRMFactory() as crm_session:
+            regulator = await CRMRepository(crm_session).get_regulator(id_community)
+    except Exception as exc:
+        raise _TransientError(f"crm read: {exc}") from exc
+    return key_rules.standard_keys(regulator)
 
 
 async def _delete_safely(key: str) -> None:
@@ -627,15 +655,23 @@ async def _load_from_file(
         raise _TransientError(f"storage download: {exc}") from exc
 
     try:
-        return data_loading.load(content, snapshot.file_name, snapshot.injection_name or "")
-    except (
-        data_loading.InvalidInjectionColumnError,
-        data_loading.UnsupportedFileFormatError,
-    ) as exc:
-        await persistence.save_failure(snapshot.id, f"parse_failed: {exc}")
+        mapping = (
+            None
+            if snapshot.column_mapping is None
+            else ColumnMapping.model_validate(snapshot.column_mapping)
+        )
+        return data_loading.load(
+            content, snapshot.file_name, snapshot.injection_name or "", mapping
+        )
+    except data_loading.DataFileError as exc:
+        await persistence.save_failure(
+            snapshot.id, f"parse_failed: {exc}", error_code=exc.code, error_params=exc.params
+        )
         return _Terminal(storage_key=snapshot.file_storage_key)
     except Exception as exc:
-        await persistence.save_failure(snapshot.id, f"parse_failed_unexpected: {exc}")
+        await persistence.save_failure(
+            snapshot.id, f"parse_failed_unexpected: {exc}", error_code=FileErrorCode.UNREADABLE
+        )
         return _Terminal(storage_key=snapshot.file_storage_key)
 
 
@@ -696,7 +732,7 @@ async def _load_from_crm(
         # The same converter the file path uses — the frame is deliberately
         # shaped like a parsed upload so nothing below this line differs.
         return data_loading.to_algorithm_raw_data(frame, crm_timeseries.INJECTION_COLUMN)
-    except (crm_timeseries.CrmPivotError, data_loading.InvalidInjectionColumnError) as exc:
+    except (crm_timeseries.CrmPivotError, data_loading.DataFileError) as exc:
         await persistence.save_failure(snapshot.id, f"crm_pivot_failed: {exc}")
         return _Terminal(storage_key=None)
     except Exception as exc:
@@ -726,4 +762,5 @@ async def _snapshot_generation(generation_id: int) -> _GenerationSnapshot | None
             inputs=dict(row.inputs) if row.inputs else {},
             id_community=row.id_community,
             status=int(row.status),
+            column_mapping=row.column_mapping,
         )

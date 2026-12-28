@@ -42,6 +42,33 @@ Elk algoritme declareert een Pydantic-invoerschema dat als JSON Schema wordt
 aangeboden, zodat de frontend een bijpassend dynamisch formulier kan tonen, met
 per verzoek vertaalde veldlabels.
 
+### Standaardsleutels
+
+Beide algoritmen bieden `standard_only`, standaard ingeschakeld: ze genereren dan
+alleen sleutels die de regulator van de gemeenschap als standaard beschouwt. De worker
+leest wat dat betekent in het gedeelde bestand `reference/key-rules.json`
+(`KEY_RULES_CONFIG_PATH`): hoeveel iteraties, welke soorten sleutels, of elke iteratie
+alles verdeelt wat overblijft, en of een vaste specifieke sleutel zijn percentages
+behoudt.
+
+- `brute_force` somt 3, 9 of 27 sleutels op voor 1, 2 of 3 iteraties.
+- `olagsa` levert één sleutel op. Het zoekt één reeks aandelen, dezelfde bij elke
+  iteratie. Het genetische algoritme hoeft de injectie dus niet meer over de iteraties
+  te verdelen, en de hyperparameters hebben geen effect.
+- Een regulator die niet in het bestand staat, heeft geen standaardsleutels: de optie
+  doet dan niets, en de regels van een andere regulator worden nooit toegepast.
+- Zonder de optie zijn de meeste sleutels niet-standaard: met 4 deelnemers zijn 5 van
+  de 99 sleutels van `brute_force` met 2 iteraties standaard, en geen enkele van
+  `olagsa`.
+
+Deze dienst zegt niet of een sleutel standaard is: dat doet crm-backend
+(`POST /keys/conformity`), voor gegenereerde sleutels net als voor alle andere. Die
+slaat ze ook op (`POST /keys`): deze dienst leest de sleutels, leden en meters van het
+CRM alleen.
+
+Een aandeel naar rato wordt aangegeven met `-1`: het verandert elk kwartier. De
+`surplus_total` van een sleutel is wat de laatste iteratie overlaat.
+
 ## Architectuur
 
 De dienst bestaat uit twee deploybare onderdelen die één codebasis delen:
@@ -92,14 +119,105 @@ OpenAPI-documentatie (`/docs`, `/redoc`, `/openapi.json`) wordt **alleen bij
 | `GET` | `/algorithms/{algorithm_name}` | Het vertaalde invoerschema van één algoritme ophalen |
 | `GET` | `/key/{id_key}` | Eén gegenereerde verdeelsleutel ophalen |
 | `GET` | `/{id}` | De door een generatie geproduceerde sleutels opsommen (gepagineerd) |
-| `POST` | `/` | Een generatie starten (`multipart/form-data`: `file`, `name`, `injection_name`, `algorithm_name`, `inputs`) |
-| `POST` | `/save` | Een gegenereerde sleutel in het CRM opslaan |
+| `GET` | `/generation/{id_generation}` | Een generatie ophalen: status, oorzaak van de mislukking, kolomkoppeling |
+| `POST` | `/` | Een generatie starten (`multipart/form-data`: `file`, `name`, `injection_name` of `column_mapping`, `algorithm_name`, `inputs`) |
 | `DELETE` | `/generation/{id_generation}` | Een volledige generatie verwijderen |
 | `DELETE` | `/key/{id_key}` | Eén sleutel verwijderen |
 
 De health-probes bevinden zich onder `/health`: `GET /health/liveness`,
 `GET /health/readiness` (controleert de database en NATS) en
 `GET /health/health`.
+
+## Bestandsformaat
+
+`POST /` aanvaardt een CSV (`.csv`) of een Excel-werkmap (`.xlsx`, het eerste
+blad) van hoogstens 50 MB: één rij met kolomkoppen, dan één rij per tijdstap, de
+oudste eerst. Elke kolom bevat de energie van één reeks, in **kWh per
+tijdstap**.
+
+- **Opmaak van een CSV.** Het scheidingsteken (komma, puntkomma of tab) en het
+  decimaalteken (punt of komma) worden herkend. De tekst is UTF-8, met of zonder
+  BOM, of anders Windows-1252. Boven de kolomkoppen is een regel die met `#`
+  begint commentaar als de andere velden leeg zijn; `#id;Alice;Bob` is een regel
+  met kolomkoppen.
+- **Datums.** Een eerste kolom met de naam `timestamp`, `date`, `datetime`,
+  `horodatage`, `date/heure` of `datum`, of waarvan de cellen vooral datums
+  zijn, geeft het tijdstip van elke rij. Ze wordt nooit als gegeven gelezen en
+  de dienst gebruikt ze niet: de volgorde van de rijen telt.
+- **Waarden.** Elke cel van de gebruikte kolommen moet een getal bevatten. Een
+  lege cel of tekst laat de generatie mislukken; schrijf `0` waar er niets is.
+- **Dubbelzinnige getallen.** `1.234` wordt net als `1,234` als een decimaal
+  getal gelezen. Maar schrijft het bestand zijn decimalen met het andere teken
+  (ergens `0,5`), dan kan het evengoed 1234 zijn: het wordt geweigerd
+  (`FILE_NON_NUMERIC_VALUE`) in plaats van geraden.
+
+Welke kolom wat bevat, wordt op een van deze twee manieren aangegeven.
+
+### Via de kolomnamen
+
+`injection_name` noemt de ene kolom met de gedeelde productie, en elke andere
+kolom is een deelnemer van de gegenereerde sleutel, genoemd naar haar kolomkop.
+
+```text
+Date;Alice;Bob;Production
+01/03/2025 00:00;0,125;0;1,5
+01/03/2025 00:15;0,130;0,040;1,2
+```
+
+### Met een kolomkoppeling
+
+`column_mapping`, een JSON-tekst, geeft het in de plaats daarvan aan, wat de
+kolomkoppen ook zijn. `injection_name` is dan niet nodig en wordt genegeerd.
+
+```json
+{
+  "consumers": {
+    "Alice": "consumption:541448200000000001",
+    "Bob": "consumption:541448200000000002"
+  },
+  "injection": ["injection:541448200000000003"]
+}
+```
+
+- `consumers`: de kolom van het bestand voor elke deelnemer, volgens zijn naam
+  in de sleutel. Alleen deze kolommen worden deelnemers van de gegenereerde
+  sleutel, onder deze namen.
+- `injection`: een of meer kolommen, die rij per rij worden opgeteld tot de
+  gedeelde productie.
+- Een kolom kan maar één keer gebruikt worden (fout 2026).
+
+### Het canonieke bestand
+
+Het CRM zet de bestanden van de netbeheerders (RESA, ORES) en algemene tabellen
+om naar één formaat, met `POST /sharing_operations/consumptions/normalize`. Het
+wordt ongewijzigd gelezen, met een kolomkoppeling:
+
+```text
+#optimce-consumption-v1;format=ores;restored_cells=0
+timestamp,consumption:541448200000000001,consumption:541448200000000002,injection:541448200000000003
+2025-03-01T00:00:00Z,0.125,0.000,1.5
+2025-03-01T00:15:00Z,0.130,0.040,1.2
+```
+
+Eén regel met `#`, de kolomkoppen, dan één rij per kwartier. `timestamp` is het
+begin van het kwartier, in UTC; het is leeg wanneer de bron geen datums had. De
+kolommen zijn `consumption:<EAN>` (wat een meter afneemt), `injection:<EAN>`
+(wat hij injecteert) en `series:<label>` (een kolom van een algemene tabel).
+
+### Wanneer het bestand niet bruikbaar is
+
+De generatie eindigt als `FAILED`. `GET /generation/{id_generation}` geeft dan
+`error_code` en `error_params`, die de webapp vertaalt, naast de technische
+`error_message`:
+
+| `error_code` | Betekenis | `error_params` |
+|---|---|---|
+| `FILE_UNSUPPORTED_FORMAT` | Noch `.csv`, noch `.xlsx`; ook geen oude `.xls` |  |
+| `FILE_EMPTY` | Geen kolomkoppen, of geen rij eronder |  |
+| `FILE_INJECTION_COLUMN_NOT_FOUND` | Een productiekolom staat niet in het bestand | `columns` |
+| `FILE_CONSUMER_COLUMNS_MISSING` | Een deelnemer heeft geen kolom in het bestand | `columns` |
+| `FILE_NON_NUMERIC_VALUE` | Een cel is leeg of geen getal | `column`, `row` (1 = eerste gegevensrij) |
+| `FILE_UNREADABLE` | Al het andere, bijvoorbeeld een beschadigde werkmap |  |
 
 ## Projectstructuur
 
@@ -158,6 +276,7 @@ omgeving worden voorbeeldbestanden geleverd (`.env.exemple` voor lokaal,
 | `CRM_DATABASE_URL` | Async-DSN van de CRM-database (`postgresql+asyncpg://…`) |
 | `LOCAL_DATABASE_URL` | Async-DSN van de eigen database van de dienst |
 | `NATS_URL` | URL van de NATS-server (vereist buiten local/test) |
+| `KEY_RULES_CONFIG_PATH` | Het gedeelde bestand `reference/key-rules.json`; vereist voor de worker in een container |
 | `STORAGE_ENDPOINT` | S3-compatibel endpoint (bijv. MinIO); vereist buiten local/test |
 | `STORAGE_BUCKET` | Objectopslag-bucket (standaard `crm-files`) |
 | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` | Referenties van de objectopslag |

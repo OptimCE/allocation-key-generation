@@ -1,13 +1,16 @@
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.models.crm_models import AllocationKeyModel
+from core.database.models import Community
 
 
 class CRMRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def save_allocation_key(self, allocation_key: AllocationKeyModel) -> AllocationKeyModel:
-        self.session.add(allocation_key)
-        await self.session.flush()
-        return allocation_key
+    async def get_regulator(self, id_community: int) -> str | None:
+        """The code of the community's regulator, whose rules its keys follow."""
+        regulator: str | None = await self.session.scalar(
+            select(Community.regulator).where(Community.id == id_community)
+        )
+        return regulator

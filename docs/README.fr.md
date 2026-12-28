@@ -42,6 +42,33 @@ Chaque algorithme déclare un schéma d'entrée Pydantic servi sous forme de JSO
 Schema, afin que le frontend puisse afficher un formulaire dynamique
 correspondant, avec des libellés de champs traduits à chaque requête.
 
+### Clés standards
+
+Les deux algorithmes proposent `standard_only`, activé par défaut : ils ne génèrent
+alors que des clés considérées comme standards par le régulateur de la communauté. Le
+worker lit ce que cela signifie dans le fichier partagé `reference/key-rules.json`
+(`KEY_RULES_CONFIG_PATH`) : combien d'itérations, quels types de clés, si chaque
+itération distribue tout ce qui reste, si une clé fixe spécifique garde ses
+pourcentages.
+
+- `brute_force` énumère 3, 9 ou 27 clés pour 1, 2 ou 3 itérations.
+- `olagsa` donne une seule clé. Il cherche une seule série de parts, la même à chaque
+  itération. L'algorithme génétique n'a donc plus de répartition de l'injection à
+  chercher, et ses hyperparamètres n'ont aucun effet.
+- Un régulateur absent du fichier n'a pas de clés standards : l'option ne fait rien,
+  et les règles d'un autre régulateur ne sont jamais appliquées.
+- Sans l'option, la plupart des clés sont non standards : avec 4 participants, 5 des
+  99 clés de `brute_force` à 2 itérations sont standards, et aucune de celles
+  d'`olagsa`.
+
+Ce service ne dit pas si une clé est standard : c'est crm-backend qui l'évalue
+(`POST /keys/conformity`), pour les clés générées comme pour les autres. C'est aussi
+lui qui les enregistre (`POST /keys`) : ce service ne fait que lire les clés, membres
+et compteurs du CRM.
+
+Une part au prorata est indiquée par `-1` : elle change à chaque quart d'heure. Le
+`surplus_total` d'une clé est ce que laisse sa dernière itération.
+
 ## Architecture
 
 Le service se décompose en deux déployables partageant une base de code unique :
@@ -94,14 +121,109 @@ interactive (`/docs`, `/redoc`, `/openapi.json`) n'est exposée **que lorsque
 | `GET` | `/algorithms/{algorithm_name}` | Obtenir le schéma d'entrée traduit d'un algorithme |
 | `GET` | `/key/{id_key}` | Obtenir une clé de répartition générée |
 | `GET` | `/{id}` | Lister les clés produites par une génération (paginé) |
-| `POST` | `/` | Démarrer une génération (`multipart/form-data` : `file`, `name`, `injection_name`, `algorithm_name`, `inputs`) |
-| `POST` | `/save` | Enregistrer une clé générée dans le CRM |
+| `GET` | `/generation/{id_generation}` | Obtenir une génération : son statut, la cause de son échec, sa correspondance des colonnes |
+| `POST` | `/` | Démarrer une génération (`multipart/form-data` : `file`, `name`, `injection_name` ou `column_mapping`, `algorithm_name`, `inputs`) |
 | `DELETE` | `/generation/{id_generation}` | Supprimer une génération entière |
 | `DELETE` | `/key/{id_key}` | Supprimer une clé |
 
 Les sondes de santé se trouvent sous `/health` : `GET /health/liveness`,
 `GET /health/readiness` (vérifie la base de données et NATS) et
 `GET /health/health`.
+
+## Format de fichier
+
+`POST /` accepte un CSV (`.csv`) ou un classeur Excel (`.xlsx`, sa première
+feuille) de 50 Mo au plus : une ligne d'en-têtes, puis une ligne par pas de
+temps, de la plus ancienne à la plus récente. Chaque colonne contient l'énergie
+d'une série, en **kWh par pas de temps**.
+
+- **Présentation d'un CSV.** Le séparateur (virgule, point-virgule ou
+  tabulation) et le séparateur décimal (point ou virgule) sont reconnus. Le
+  texte est en UTF-8, avec ou sans BOM, ou à défaut en Windows-1252. Au-dessus
+  des en-têtes, une ligne commençant par `#` est un commentaire si ses autres
+  champs sont vides ; `#id;Alice;Bob` est une ligne d'en-têtes.
+- **Dates.** Une première colonne nommée `timestamp`, `date`, `datetime`,
+  `horodatage`, `date/heure` ou `datum`, ou dont les cellules sont surtout des
+  dates, situe chaque ligne dans le temps. Elle n'est jamais lue comme une
+  donnée, et le service ne s'en sert pas : c'est l'ordre des lignes qui compte.
+- **Valeurs.** Chaque cellule des colonnes utilisées doit contenir un nombre.
+  Une cellule vide ou textuelle fait échouer la génération ; écrivez `0` là où
+  il n'y a rien.
+- **Nombres ambigus.** `1.234` est lu comme un nombre décimal, comme `1,234`.
+  Mais quand le fichier écrit ses décimales avec l'autre séparateur (`0,5`
+  quelque part), il pourrait aussi bien valoir 1234 : il est refusé
+  (`FILE_NON_NUMERIC_VALUE`) plutôt que deviné.
+
+Le rôle de chaque colonne s'indique de l'une des deux façons suivantes.
+
+### Par le nom des colonnes
+
+`injection_name` désigne l'unique colonne contenant la production partagée, et
+toutes les autres colonnes sont des participants de la clé générée, nommés par
+leur en-tête.
+
+```text
+Date;Alice;Bob;Production
+01/03/2025 00:00;0,125;0;1,5
+01/03/2025 00:15;0,130;0,040;1,2
+```
+
+### Avec une correspondance des colonnes
+
+`column_mapping`, un texte JSON, l'indique à la place, quels que soient les
+en-têtes. `injection_name` est alors inutile, et ignoré.
+
+```json
+{
+  "consumers": {
+    "Alice": "consumption:541448200000000001",
+    "Bob": "consumption:541448200000000002"
+  },
+  "injection": ["injection:541448200000000003"]
+}
+```
+
+- `consumers` : la colonne du fichier de chaque participant, par son nom dans la
+  clé. Seules ces colonnes deviennent des participants de la clé générée, sous
+  ces noms.
+- `injection` : une ou plusieurs colonnes, additionnées ligne par ligne pour
+  former la production partagée.
+- Une colonne ne peut servir qu'une seule fois (erreur 2026).
+
+### Le fichier canonique
+
+Le CRM convertit les fichiers des gestionnaires de réseau (RESA, ORES) et les
+tableaux génériques en un seul format, avec `POST
+/sharing_operations/consumptions/normalize`. Il est lu tel quel, avec une
+correspondance des colonnes :
+
+```text
+#optimce-consumption-v1;format=ores;restored_cells=0
+timestamp,consumption:541448200000000001,consumption:541448200000000002,injection:541448200000000003
+2025-03-01T00:00:00Z,0.125,0.000,1.5
+2025-03-01T00:15:00Z,0.130,0.040,1.2
+```
+
+Une ligne `#`, les en-têtes, puis une ligne par quart d'heure. `timestamp` est
+le début du quart d'heure, en UTC ; il est vide quand la source n'avait pas de
+dates. Les colonnes sont `consumption:<EAN>` (ce qu'un compteur prélève),
+`injection:<EAN>` (ce qu'il injecte) et `series:<libellé>` (une colonne d'un
+tableau générique).
+
+### Quand le fichier est inutilisable
+
+La génération se termine en `FAILED`. `GET /generation/{id_generation}` donne
+alors `error_code` et `error_params`, que l'application web traduit, à côté du
+message technique `error_message` :
+
+| `error_code` | Signification | `error_params` |
+|---|---|---|
+| `FILE_UNSUPPORTED_FORMAT` | Ni `.csv` ni `.xlsx` ; un ancien `.xls` non plus |  |
+| `FILE_EMPTY` | Pas d'en-têtes, ou aucune ligne en dessous |  |
+| `FILE_INJECTION_COLUMN_NOT_FOUND` | Une colonne de production n'est pas dans le fichier | `columns` |
+| `FILE_CONSUMER_COLUMNS_MISSING` | Un participant n'a pas de colonne dans le fichier | `columns` |
+| `FILE_NON_NUMERIC_VALUE` | Une cellule est vide ou n'est pas un nombre | `column`, `row` (1 = première ligne de données) |
+| `FILE_UNREADABLE` | Tout autre cas, un classeur endommagé par exemple |  |
 
 ## Structure du projet
 
@@ -160,6 +282,7 @@ fournis pour chaque environnement (`.env.exemple` pour local,
 | `CRM_DATABASE_URL` | DSN async de la base du CRM (`postgresql+asyncpg://…`) |
 | `LOCAL_DATABASE_URL` | DSN async de la base propre au service |
 | `NATS_URL` | URL du serveur NATS (requise hors local/test) |
+| `KEY_RULES_CONFIG_PATH` | Le fichier partagé `reference/key-rules.json` ; requis par le worker dans un conteneur |
 | `STORAGE_ENDPOINT` | Endpoint compatible S3 (p. ex. MinIO) ; requis hors local/test |
 | `STORAGE_BUCKET` | Bucket de stockage objet (défaut `crm-files`) |
 | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` | Identifiants du stockage objet |

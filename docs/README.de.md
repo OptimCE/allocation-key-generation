@@ -43,6 +43,35 @@ Jeder Algorithmus deklariert ein Pydantic-Eingabeschema, das als JSON Schema
 bereitgestellt wird, sodass das Frontend ein passendes dynamisches Formular
 anzeigen kann — mit pro Anfrage übersetzten Feldbeschriftungen.
 
+### Standardschlüssel
+
+Beide Algorithmen bieden `standard_only`, standardmäßig aktiviert: Sie erzeugen dann
+nur Schlüssel, die der Regulator der Gemeinschaft als Standard ansieht. Was das
+bedeutet, liest der Worker in der gemeinsamen Datei `reference/key-rules.json`
+(`KEY_RULES_CONFIG_PATH`): wie viele Iterationen, welche Schlüsselarten, ob jede
+Iteration alles verteilt, was übrig ist, und ob ein fester spezifischer Schlüssel seine
+Prozentsätze behält.
+
+- `brute_force` zählt 3, 9 oder 27 Schlüssel für 1, 2 oder 3 Iterationen auf.
+- `olagsa` liefert einen Schlüssel. Er sucht eine einzige Reihe von Anteilen, die bei
+  jeder Iteration gleich ist. Der genetische Algorithmus muss die Einspeisung also
+  nicht mehr auf die Iterationen aufteilen, und seine Hyperparameter haben keine
+  Wirkung.
+- Ein Regulator, der in der Datei fehlt, hat keine Standardschlüssel: Die Option
+  bewirkt dann nichts, und die Regeln eines anderen Regulators werden nie angewendet.
+- Ohne die Option sind die meisten Schlüssel keine Standardschlüssel: Mit 4 Teilnehmern
+  sind 5 der 99 Schlüssel von `brute_force` mit 2 Iterationen Standard, von `olagsa`
+  keiner.
+
+Dieser Dienst sagt nicht, ob ein Schlüssel Standard ist: Das bewertet crm-backend
+(`POST /keys/conformity`), für erzeugte Schlüssel wie für alle anderen. Es speichert sie
+auch (`POST /keys`): Dieser Dienst liest die Schlüssel, Mitglieder und Zähler des CRM
+nur.
+
+Ein anteiliger Verbrauchsanteil wird mit `-1` angegeben: Er ändert sich jede
+Viertelstunde. `surplus_total` eines Schlüssels ist, was seine letzte Iteration übrig
+lässt.
+
 ## Architektur
 
 Der Dienst teilt sich in zwei Deployables, die sich eine Codebasis teilen:
@@ -95,13 +124,108 @@ OpenAPI-Dokumentation (`/docs`, `/redoc`, `/openapi.json`) wird **nur bei
 | `GET` | `/algorithms/{algorithm_name}` | Übersetztes Eingabeschema eines Algorithmus abrufen |
 | `GET` | `/key/{id_key}` | Einen erzeugten Aufteilungsschlüssel abrufen |
 | `GET` | `/{id}` | Die von einer Erzeugung produzierten Schlüssel auflisten (paginiert) |
-| `POST` | `/` | Eine Erzeugung starten (`multipart/form-data`: `file`, `name`, `injection_name`, `algorithm_name`, `inputs`) |
-| `POST` | `/save` | Einen erzeugten Schlüssel im CRM speichern |
+| `GET` | `/generation/{id_generation}` | Eine Erzeugung abrufen: Status, Fehlerursache, Spaltenzuordnung |
+| `POST` | `/` | Eine Erzeugung starten (`multipart/form-data`: `file`, `name`, `injection_name` oder `column_mapping`, `algorithm_name`, `inputs`) |
 | `DELETE` | `/generation/{id_generation}` | Eine gesamte Erzeugung löschen |
 | `DELETE` | `/key/{id_key}` | Einen Schlüssel löschen |
 
 Die Health-Probes liegen unter `/health`: `GET /health/liveness`,
 `GET /health/readiness` (prüft Datenbank und NATS) und `GET /health/health`.
+
+## Dateiformat
+
+`POST /` nimmt eine CSV-Datei (`.csv`) oder eine Excel-Arbeitsmappe (`.xlsx`,
+deren erstes Blatt) von höchstens 50 MB entgegen: eine Kopfzeile, dann eine
+Zeile pro Zeitschritt, die älteste zuerst. Jede Spalte enthält die Energie einer
+Reihe in **kWh pro Zeitschritt**.
+
+- **Aufbau einer CSV-Datei.** Das Trennzeichen (Komma, Semikolon oder Tabulator)
+  und das Dezimalzeichen (Punkt oder Komma) werden erkannt. Der Text ist UTF-8,
+  mit oder ohne BOM, andernfalls Windows-1252. Über der Kopfzeile ist eine
+  Zeile, die mit `#` beginnt, ein Kommentar, wenn ihre übrigen Felder leer sind;
+  `#id;Alice;Bob` ist eine Kopfzeile.
+- **Datumsangaben.** Eine erste Spalte mit dem Namen `timestamp`, `date`,
+  `datetime`, `horodatage`, `date/heure` oder `datum` oder deren Zellen
+  überwiegend Datumsangaben sind, gibt den Zeitpunkt jeder Zeile an. Sie wird
+  nie als Messwert gelesen, und der Dienst verwendet sie nicht: Es zählt die
+  Reihenfolge der Zeilen.
+- **Werte.** Jede Zelle der verwendeten Spalten muss eine Zahl enthalten. Eine
+  leere Zelle oder Text lässt die Generierung scheitern; schreiben Sie `0`, wo
+  nichts ist.
+- **Mehrdeutige Zahlen.** `1.234` wird wie `1,234` als Dezimalzahl gelesen.
+  Schreibt die Datei ihre Dezimalstellen aber mit dem anderen Trennzeichen
+  (irgendwo `0,5`), könnte ebenso 1234 gemeint sein: Die Zahl wird abgelehnt
+  (`FILE_NON_NUMERIC_VALUE`), nicht erraten.
+
+Welche Spalte was enthält, wird auf eine von zwei Arten angegeben.
+
+### Über die Spaltennamen
+
+`injection_name` nennt die eine Spalte mit der geteilten Erzeugung, und jede
+andere Spalte ist ein Teilnehmer des erzeugten Schlüssels, benannt nach ihrer
+Überschrift.
+
+```text
+Date;Alice;Bob;Production
+01/03/2025 00:00;0,125;0;1,5
+01/03/2025 00:15;0,130;0,040;1,2
+```
+
+### Mit einer Spaltenzuordnung
+
+Stattdessen gibt `column_mapping`, ein JSON-Text, es an, unabhängig von den
+Überschriften. `injection_name` ist dann nicht nötig und wird ignoriert.
+
+```json
+{
+  "consumers": {
+    "Alice": "consumption:541448200000000001",
+    "Bob": "consumption:541448200000000002"
+  },
+  "injection": ["injection:541448200000000003"]
+}
+```
+
+- `consumers`: die Spalte der Datei für jeden Teilnehmer, nach seinem Namen im
+  Schlüssel. Nur diese Spalten werden Teilnehmer des erzeugten Schlüssels, unter
+  diesen Namen.
+- `injection`: eine oder mehrere Spalten, die zeilenweise zur geteilten
+  Erzeugung summiert werden.
+- Eine Spalte kann nur einmal verwendet werden (Fehler 2026).
+
+### Die kanonische Datei
+
+Das CRM wandelt die Dateien der Netzbetreiber (RESA, ORES) und allgemeine
+Tabellen mit `POST /sharing_operations/consumptions/normalize` in ein einziges
+Format um. Es wird unverändert gelesen, mit einer Spaltenzuordnung:
+
+```text
+#optimce-consumption-v1;format=ores;restored_cells=0
+timestamp,consumption:541448200000000001,consumption:541448200000000002,injection:541448200000000003
+2025-03-01T00:00:00Z,0.125,0.000,1.5
+2025-03-01T00:15:00Z,0.130,0.040,1.2
+```
+
+Eine `#`-Zeile, die Kopfzeile, dann eine Zeile pro Viertelstunde. `timestamp`
+ist der Beginn der Viertelstunde in UTC; er ist leer, wenn die Quelle keine
+Datumsangaben hatte. Die Spalten sind `consumption:<EAN>` (was ein Zähler
+bezieht), `injection:<EAN>` (was er einspeist) und `series:<Bezeichnung>` (eine
+Spalte einer allgemeinen Tabelle).
+
+### Wenn die Datei nicht verwendbar ist
+
+Die Generierung endet mit `FAILED`. `GET /generation/{id_generation}` enthält
+dann `error_code` und `error_params`, die die Web-App übersetzt, neben der
+technischen `error_message`:
+
+| `error_code` | Bedeutung | `error_params` |
+|---|---|---|
+| `FILE_UNSUPPORTED_FORMAT` | Weder `.csv` noch `.xlsx`; auch kein altes `.xls` |  |
+| `FILE_EMPTY` | Keine Kopfzeile oder keine Zeile darunter |  |
+| `FILE_INJECTION_COLUMN_NOT_FOUND` | Eine Erzeugungsspalte fehlt in der Datei | `columns` |
+| `FILE_CONSUMER_COLUMNS_MISSING` | Ein Teilnehmer hat keine Spalte in der Datei | `columns` |
+| `FILE_NON_NUMERIC_VALUE` | Eine Zelle ist leer oder keine Zahl | `column`, `row` (1 = erste Datenzeile) |
+| `FILE_UNREADABLE` | Alles andere, zum Beispiel eine beschädigte Arbeitsmappe |  |
 
 ## Projektstruktur
 
@@ -161,6 +285,7 @@ jede Umgebung werden Beispieldateien bereitgestellt (`.env.exemple` für lokal,
 | `CRM_DATABASE_URL` | Async-DSN der CRM-Datenbank (`postgresql+asyncpg://…`) |
 | `LOCAL_DATABASE_URL` | Async-DSN der eigenen Datenbank des Dienstes |
 | `NATS_URL` | URL des NATS-Servers (außerhalb von local/test erforderlich) |
+| `KEY_RULES_CONFIG_PATH` | Die gemeinsame Datei `reference/key-rules.json`; für den Worker in einem Container erforderlich |
 | `STORAGE_ENDPOINT` | S3-kompatibler Endpunkt (z. B. MinIO); außerhalb von local/test erforderlich |
 | `STORAGE_BUCKET` | Objektspeicher-Bucket (Standard `crm-files`) |
 | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` | Zugangsdaten des Objektspeichers |

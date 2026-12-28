@@ -27,7 +27,7 @@ from algorithms.base import (
     ConsumerResult,
     IterationResult,
 )
-from shared.const import GenerationStatus
+from shared.const import FileErrorCode, GenerationStatus
 from shared.models.local_models import (
     AllocationKeyGeneratedModel,
     GenerationModel,
@@ -157,6 +157,23 @@ async def test_save_failure_flips_status_when_pending(db_session, patched_factor
     await db_session.refresh(gen)
     assert gen.status == GenerationStatus.FAILED
     assert gen.error_message == "boom"
+    assert gen.error_code is None
+    assert gen.error_params is None
+
+
+async def test_save_failure_stores_the_code_of_a_file_error(db_session, patched_factory):
+    gen = await create_generation(db_session, id_community=1)
+
+    await persistence.save_failure(
+        gen.id,
+        "parse_failed: ...",
+        error_code=FileErrorCode.CONSUMER_COLUMNS_MISSING,
+        error_params={"columns": ["C1"]},
+    )
+
+    await db_session.refresh(gen)
+    assert gen.error_code == "FILE_CONSUMER_COLUMNS_MISSING"
+    assert gen.error_params == {"columns": ["C1"]}
 
 
 async def test_save_failure_no_op_when_already_succeeded(db_session, patched_factory):

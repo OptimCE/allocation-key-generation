@@ -28,6 +28,9 @@ class Iteration:
         self.consumers = consumers
         self.energy_allocated = energy_allocated
         self.energy_allocated_percentage: float = 0.0
+        # Fixed shares to use in place of those of the iteration's own consumption, when a
+        # key must keep the same ones all along.
+        self.specific_shares: tuple[float, ...] | None = None
 
         self.consumption_total: float = 0.0
         self.surplus: np.ndarray = np.zeros(energy_allocated.shape[1])
@@ -49,27 +52,15 @@ class Iteration:
     def summary(self) -> IterationSummary:
         """Collapse this iteration to the figures its key reports.
 
-        For ``prorata`` (time-varying) consumers the percentage is recorded as
-        ``-1``; it is collapsed back to a scalar by taking the time-averaged
-        share of the iteration's total available energy.
+        ``prorata`` stays ``-1``: its shares change at every timestep, and their average
+        would be another key, with another surplus.
         """
-        profile = np.asarray(self.energy_allocated[0])
-        total_profile = float(np.sum(profile)) if profile.size else 0.0
-
-        percentages: list[float] = []
-        for c in self.consumers:
-            if c.energy_allocated_percentage >= 0:
-                pct = float(c.energy_allocated_percentage)
-            elif total_profile > 0:
-                pct = float(np.sum(c.energy_allocated)) / total_profile
-            else:
-                pct = 0.0
-            percentages.append(pct)
-
         return IterationSummary(
             energy_allocated_percentage=float(self.energy_allocated_percentage),
             surplus_total=float(self.surplus_total),
-            consumer_percentages=tuple(percentages),
+            consumer_percentages=tuple(
+                float(c.energy_allocated_percentage) for c in self.consumers
+            ),
         )
 
     def copy(self) -> "Iteration":
@@ -78,6 +69,7 @@ class Iteration:
             energy_allocated=self.energy_allocated,
         )
         new.energy_allocated_percentage = self.energy_allocated_percentage
+        new.specific_shares = self.specific_shares
         new.consumption_total = self.consumption_total
         new.surplus = np.array(self.surplus, copy=True)
         new.surplus_total = self.surplus_total

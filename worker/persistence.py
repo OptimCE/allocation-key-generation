@@ -26,6 +26,7 @@ exits without inserting anything, so duplicate result rows are impossible.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from sqlalchemy import update
 
@@ -34,7 +35,7 @@ from core import metrics as app_metrics
 from core.audit_log import AuditActions, AuditLogInput, AuditLogService
 from core.database.database import AsyncSessionCRMFactory, AsyncSessionLocalFactory
 from core.realtime import CommunityAudience, Tier, emit
-from shared.const import GenerationStatus
+from shared.const import FileErrorCode, GenerationStatus
 from shared.models.local_models import (
     AllocationKeyGeneratedModel,
     ConsumerGeneratedModel,
@@ -110,7 +111,8 @@ async def save_success(generation_id: int, result: AlgorithmResult) -> None:
                 AllocationKeyGeneratedModel(
                     name=key.name,
                     description=key.description,
-                    surplus_total=sum(it.surplus_total for it in key.iterations),
+                    # What is left at the end: each iteration's surplus feeds the next.
+                    surplus_total=key.iterations[-1].surplus_total if key.iterations else 0.0,
                     id_generation=generation_id,
                     id_community=community_id,
                     iterations=iteration_rows,
@@ -162,8 +164,17 @@ async def save_success(generation_id: int, result: AlgorithmResult) -> None:
     )
 
 
-async def save_failure(generation_id: int, error_message: str) -> None:
+async def save_failure(
+    generation_id: int,
+    error_message: str,
+    *,
+    error_code: FileErrorCode | None = None,
+    error_params: dict[str, Any] | None = None,
+) -> None:
     """Mark a generation FAILED with the given message.
+
+    ``error_code`` and ``error_params`` come with it when the uploaded file is
+    what failed: the web app translates those, the message is technical.
 
     Idempotent: only flips status when the row is still PENDING. A second
     call (from the same or a concurrent delivery) is a no-op.
@@ -183,6 +194,8 @@ async def save_failure(generation_id: int, error_message: str) -> None:
             .values(
                 status=GenerationStatus.FAILED,
                 error_message=error_message[:_ERROR_MESSAGE_MAX_LEN],
+                error_code=error_code,
+                error_params=error_params,
             )
         )
         if result_proxy.rowcount == 0:

@@ -16,16 +16,12 @@ the router-level `require_feature(FeatureName.ALGORITHM)` returns 403.
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from sqlalchemy import select
 
 from core.database.models import Community
 from core.middleware.request_limits import MAX_BODY_BYTES, UPLOAD_MAX_BODY_BYTES
 from shared.const import GenerationStatus
-from shared.models.crm_models import (
-    AllocationKeyModel,
-    ConsumerModel,
-    IterationModel,
-)
 from shared.models.local_models import (
     AllocationKeyGeneratedModel,
     ConsumerGeneratedModel,
@@ -322,7 +318,7 @@ async def test_start_generation_brute_force_publishes_event_and_returns_pending(
     assert row.status == GenerationStatus.PENDING
     assert row.algorithm_name == "brute_force"
     assert row.algorithm_version == "1.0"
-    assert row.inputs == {"iterations": 2}
+    assert row.inputs == {"iterations": 2, "standard_only": True}
     assert row.id_community == community.id
     assert row.file_storage_key == uploaded_key
     assert row.file_name == "data.csv"
@@ -750,10 +746,11 @@ async def test_get_allocation_keys_for_generation_returns_partials(client, db_se
     assert body["pagination"]["total"] == 2
     names = {k["name"] for k in body["data"]}
     assert names == {"Key 1", "Key 2"}
-    # surplus_total is the sum of the iterations' surplus_total values
+    # What the last iteration leaves: each one's surplus feeds the next, so adding them up
+    # would count the same energy several times.
     surplus_by_name = {k["name"]: k["surplus_total"] for k in body["data"]}
-    assert surplus_by_name["Key 1"] == 3.0  # 2 iterations * 1.5
-    assert surplus_by_name["Key 2"] == 2.0  # 1 iteration * 2.0
+    assert surplus_by_name["Key 1"] == 1.5
+    assert surplus_by_name["Key 2"] == 2.0
 
 
 async def test_get_allocation_keys_for_other_community_returns_empty(client, db_session):
@@ -792,7 +789,7 @@ async def test_get_allocation_key_returns_full_tree(client, db_session):
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["id"] == key.id
-    assert data["surplus_total"] == 2.0  # 2 iterations * 1.0
+    assert data["surplus_total"] == 1.0
     assert len(data["iterations"]) == 2
     for iteration in data["iterations"]:
         assert len(iteration["consumers"]) == 3
@@ -816,86 +813,6 @@ async def test_get_allocation_key_for_other_community_returns_400(client, db_ses
 
     assert response.status_code == 400
     assert response.json()["error_code"] == 2003
-
-
-# ---------------------------------------------------------------------------
-# POST /generation/save
-# ---------------------------------------------------------------------------
-
-
-async def test_save_key_copies_local_key_into_crm_and_returns_success(client, db_session):
-    community = await _community_with_subscription(db_session)
-    key = await create_full_key_tree(
-        db_session,
-        id_community=community.id,
-        iterations=2,
-        consumers_per_iteration=2,
-        iteration_surplus=1.0,
-        name="to-save",
-        description="a key",
-    )
-
-    response = await client.post(
-        "/save",
-        headers=_admin_headers(community),
-        json={"id_key": key.id},
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["error_code"] == 0
-    assert body["data"] == "success"
-
-    # Verify the CRM rows were created with the right shape.
-    crm_keys = (
-        (
-            await db_session.execute(
-                select(AllocationKeyModel).where(AllocationKeyModel.name == "to-save")
-            )
-        )
-        .scalars()
-        .all()
-    )
-    assert len(crm_keys) == 1
-    crm_key = crm_keys[0]
-    assert crm_key.id_community == community.id
-
-    crm_iterations = (
-        (
-            await db_session.execute(
-                select(IterationModel).where(IterationModel.id_key == crm_key.id)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    assert len(crm_iterations) == 2
-
-    crm_consumers = (
-        (
-            await db_session.execute(
-                select(ConsumerModel).where(
-                    ConsumerModel.id_iteration.in_([i.id for i in crm_iterations])
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    assert len(crm_consumers) == 4
-
-
-async def test_save_key_unknown_returns_400_with_allocation_key_not_found(client, db_session):
-    community = await _community_with_subscription(db_session)
-
-    response = await client.post(
-        "/save",
-        headers=_admin_headers(community),
-        json={"id_key": 999999},
-    )
-
-    assert response.status_code == 400
-    assert response.json()["error_code"] == 2003  # ALLOCATION_KEY_NOT_FOUND
 
 
 # ---------------------------------------------------------------------------
@@ -1044,14 +961,13 @@ async def test_get_generations_without_subscription_returns_403(client, db_sessi
 
 
 # ---------------------------------------------------------------------------
-# Multi-tenant isolation — DELETE / save across two communities
+# Multi-tenant isolation — DELETE across two communities
 #
 # Read routes already have isolation tests (see test_get_generations_returns_
 # only_current_community, test_get_allocation_keys_for_other_community_returns_
 # empty, test_get_allocation_key_for_other_community_returns_400). The audit
 #   1. Cross-community DELETE returns the "not found" error and leaves the
 #      target row intact (no silent cross-tenant deletion).
-#   2. Cross-community save returns "not found" and writes nothing to CRM.
 # ---------------------------------------------------------------------------
 
 
@@ -1109,37 +1025,99 @@ async def test_delete_key_for_other_community_returns_400_and_preserves_row(clie
     assert surviving.id_community == community_b.id
 
 
-async def test_save_key_for_other_community_returns_400_and_does_not_write_crm(client, db_session):
-    community_a = await _community_with_subscription(db_session)
-    community_b = await _community_with_subscription(db_session)
-    key_b = await create_full_key_tree(
-        db_session,
-        id_community=community_b.id,
-        iterations=1,
-        consumers_per_iteration=1,
-        name="B's saved-key candidate",
-    )
+# ---------------------------------------------------------------------------
+# What the web app needs to have a generated key evaluated and saved
+# ---------------------------------------------------------------------------
 
-    response = await client.post(
-        "/save",
-        headers=_admin_headers(community_a),
-        json={"id_key": key_b.id},
-    )
 
-    assert response.status_code == 400
-    assert response.json()["error_code"] == 2003  # ALLOCATION_KEY_NOT_FOUND
-
-    # No CRM rows created for either community — the save was rejected
-    # before any cross-DB write could happen.
-    crm_rows = (
-        (
-            await db_session.execute(
-                select(AllocationKeyModel).where(
-                    AllocationKeyModel.name == "B's saved-key candidate"
-                )
+async def _key_with(db_session, community, generation, name, iterations):
+    """A key whose iterations are given as (number, share, surplus, consumer shares)."""
+    key = AllocationKeyGeneratedModel(
+        name=name,
+        description="",
+        surplus_total=0,
+        id_generation=generation.id,
+        id_community=community.id,
+        iterations=[
+            IterationGeneratedModel(
+                number=number,
+                energy_allocated_percentage=share,
+                surplus_total=surplus,
+                id_community=community.id,
+                consumers=[
+                    ConsumerGeneratedModel(
+                        name=f"C{i}", energy_allocated_percentage=pct, id_community=community.id
+                    )
+                    for i, pct in enumerate(shares)
+                ],
             )
-        )
-        .scalars()
-        .all()
+            for number, share, surplus, shares in iterations
+        ],
     )
-    assert crm_rows == []
+    db_session.add(key)
+    await db_session.flush()
+    return key
+
+
+async def test_listed_keys_carry_their_shares_in_iteration_order(client, db_session):
+    community = await _community_with_subscription(db_session)
+    generation = await create_generation(db_session, id_community=community.id)
+    await _key_with(
+        db_session,
+        community,
+        generation,
+        "k",
+        [(2, 0.0, 1.0, [-1.0, -1.0]), (1, 1.0, 4.0, [0.5, 0.5])],
+    )
+
+    response = await client.get(f"/{generation.id}", headers=_admin_headers(community))
+
+    [listed] = response.json()["data"]
+    assert listed["surplus_total"] == 1.0
+    assert listed["iterations"] == [
+        {
+            "number": number,
+            "energy_allocated_percentage": share,
+            "consumers": [
+                {"name": name, "energy_allocated_percentage": pct} for name in ("C0", "C1")
+            ],
+        }
+        for number, share, pct in ((1, 1.0, 0.5), (2, 0.0, -1.0))
+    ]
+
+
+async def test_keys_are_sorted_by_what_they_leave_in_the_end(client, db_session):
+    community = await _community_with_subscription(db_session)
+    generation = await create_generation(db_session, id_community=community.id)
+    # The first key leaves less in the end, though its iterations add up to more.
+    await _key_with(
+        db_session, community, generation, "least", [(1, 1.0, 9.0, [1.0]), (2, 0.0, 1.0, [1.0])]
+    )
+    await _key_with(db_session, community, generation, "most", [(1, 1.0, 5.0, [1.0])])
+
+    for direction, expected in (("ASC", ["least", "most"]), ("DESC", ["most", "least"])):
+        response = await client.get(
+            f"/{generation.id}",
+            headers=_admin_headers(community),
+            params={"sort_surplus": direction},
+        )
+        assert [key["name"] for key in response.json()["data"]] == expected
+
+
+async def test_a_generated_key_is_no_longer_written_in_the_crm_from_here(client, db_session):
+    # crm-backend saves it, through POST /keys, and evaluates it as any other key.
+    community = await _community_with_subscription(db_session)
+    response = await client.post("/save", headers=_admin_headers(community), json={"id_key": 1})
+    assert response.status_code == 405
+
+
+@pytest.mark.parametrize("algorithm", ["brute_force", "olagsa"])
+async def test_the_form_offers_standard_keys_only_by_default(client, db_session, algorithm):
+    community = await _community_with_subscription(db_session)
+    response = await client.get(f"/algorithms/{algorithm}", headers=_admin_headers(community))
+    properties = response.json()["data"]["input_schema"]["properties"]
+    assert list(properties)[:2] == ["iterations", "standard_only"]
+    option = properties["standard_only"]
+    assert (option["type"], option["default"], option["ui:section"]) == ("boolean", True, "main")
+    assert not option["title"].startswith("PARAMETERS.")
+    assert not option["description"].startswith("PARAMETERS.")

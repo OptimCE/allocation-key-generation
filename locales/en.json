@@ -36,7 +36,11 @@
       "CRM_NO_CONSUMERS": "No meter drew any energy over this period (code: 2021)",
       "CRM_RANGE_TOO_LARGE": "The selected period holds too many readings, please shorten it (code: 2022)",
       "GET_CRM_PREVIEW": "The metering data could not be checked (code: 2023)",
-      "PROBLEM_TOO_LARGE": "Too much data for a single generation (participants × timesteps), please shorten the period or reduce the number of participants (code: 2024)"
+      "PROBLEM_TOO_LARGE": "Too much data for a single generation (participants × timesteps), please shorten the period or reduce the number of participants (code: 2024)",
+      "INVALID_COLUMN_MAPPING": "The column mapping is not valid (code: 2025)",
+      "COLUMN_MAPPED_TWICE": "A file column can only be used once. Used several times: {columns} (code: 2026)",
+      "INJECTION_NAME_REQUIRED": "Name the injection column, or map the columns of the file (code: 2027)",
+      "GET_GENERATION": "Failed to retrieve the generation (code: 2028)"
     }
   },
   "ALGORITHMS": {
@@ -48,7 +52,12 @@
     }
   },
   "PARAMETERS": {
+    "STANDARD_ONLY": {
+      "TITLE": "Standard keys only",
+      "DESCRIPTION": "Generate only keys that your community's regulator considers standard. Without this option, most keys are non-standard."
+    },
     "OLAGSA": {
+      "STANDARD_ONLY_DESCRIPTION": "Generate only a key that your community's regulator considers standard. OLAGSA then looks for a single set of shares, the same at every iteration, and the advanced options have no effect.",
       "ITERATIONS": {
         "TITLE": "Number of iterations",
         "DESCRIPTION": "Number of iterations in the generated allocation key. Must be 1, 2, or 3. With 1 iteration all the production is shared in a single pass, so the advanced options have no effect."
