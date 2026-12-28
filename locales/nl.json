@@ -36,7 +36,11 @@
       "CRM_NO_CONSUMERS": "Geen enkele meter heeft in deze periode energie afgenomen (code: 2021)",
       "CRM_RANGE_TOO_LARGE": "De geselecteerde periode bevat te veel meetwaarden, kies een kortere periode (code: 2022)",
       "GET_CRM_PREVIEW": "De meetgegevens konden niet worden gecontroleerd (code: 2023)",
-      "PROBLEM_TOO_LARGE": "Te veel gegevens voor één generatie (deelnemers × tijdstappen), kies een kortere periode of minder deelnemers (code: 2024)"
+      "PROBLEM_TOO_LARGE": "Te veel gegevens voor één generatie (deelnemers × tijdstappen), kies een kortere periode of minder deelnemers (code: 2024)",
+      "INVALID_COLUMN_MAPPING": "De kolomkoppeling is niet geldig (code: 2025)",
+      "COLUMN_MAPPED_TWICE": "Een kolom van het bestand kan maar één keer gebruikt worden. Meermaals gebruikt: {columns} (code: 2026)",
+      "INJECTION_NAME_REQUIRED": "Geef de injectiekolom op of koppel de kolommen van het bestand (code: 2027)",
+      "GET_GENERATION": "De generatie kon niet worden opgehaald (code: 2028)"
     }
   },
   "ALGORITHMS": {
@@ -48,7 +52,12 @@
     }
   },
   "PARAMETERS": {
+    "STANDARD_ONLY": {
+      "TITLE": "Alleen standaardsleutels",
+      "DESCRIPTION": "Alleen sleutels genereren die de regulator van uw gemeenschap als standaard beschouwt. Zonder deze optie zijn de meeste sleutels niet-standaard."
+    },
     "OLAGSA": {
+      "STANDARD_ONLY_DESCRIPTION": "Alleen een sleutel genereren die de regulator van uw gemeenschap als standaard beschouwt. OLAGSA zoekt dan één reeks aandelen, dezelfde bij elke iteratie, en de geavanceerde opties hebben geen effect.",
       "ITERATIONS": {
         "TITLE": "Aantal iteraties",
         "DESCRIPTION": "Aantal iteraties van de gegenereerde verdeelsleutel. Moet 1, 2 of 3 zijn. Met 1 iteratie wordt alle productie in één keer verdeeld en hebben de geavanceerde opties geen effect."

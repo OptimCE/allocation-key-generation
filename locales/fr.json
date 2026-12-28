@@ -36,7 +36,11 @@
       "CRM_NO_CONSUMERS": "Aucun compteur n'a consommé d'énergie sur cette période (code: 2021)",
       "CRM_RANGE_TOO_LARGE": "La période sélectionnée contient trop de relevés, veuillez la raccourcir (code: 2022)",
       "GET_CRM_PREVIEW": "Impossible de vérifier les données de comptage (code: 2023)",
-      "PROBLEM_TOO_LARGE": "Trop de données pour une seule génération (participants × pas de temps), veuillez raccourcir la période ou réduire le nombre de participants (code: 2024)"
+      "PROBLEM_TOO_LARGE": "Trop de données pour une seule génération (participants × pas de temps), veuillez raccourcir la période ou réduire le nombre de participants (code: 2024)",
+      "INVALID_COLUMN_MAPPING": "La correspondance des colonnes n'est pas valide (code: 2025)",
+      "COLUMN_MAPPED_TWICE": "Une colonne du fichier ne peut servir qu'une seule fois. Utilisée plusieurs fois : {columns} (code: 2026)",
+      "INJECTION_NAME_REQUIRED": "Indiquez la colonne d'injection, ou faites correspondre les colonnes du fichier (code: 2027)",
+      "GET_GENERATION": "Échec de la récupération de la génération (code: 2028)"
     }
   },
   "ALGORITHMS": {
@@ -48,7 +52,12 @@
     }
   },
   "PARAMETERS": {
+    "STANDARD_ONLY": {
+      "TITLE": "Uniquement des clés standards",
+      "DESCRIPTION": "Ne générer que des clés considérées comme standards par le régulateur de votre communauté. Sans cette option, la plupart des clés sont non standards."
+    },
     "OLAGSA": {
+      "STANDARD_ONLY_DESCRIPTION": "Ne générer qu'une clé considérée comme standard par le régulateur de votre communauté. OLAGSA cherche alors une seule série de parts, la même à chaque itération, et les options avancées n'ont aucun effet.",
       "ITERATIONS": {
         "TITLE": "Nombre d'itérations",
         "DESCRIPTION": "Nombre d'itérations de la clé de répartition générée. Doit être 1, 2 ou 3. Avec 1 itération, toute la production est partagée en une seule passe et les options avancées n'ont aucun effet."

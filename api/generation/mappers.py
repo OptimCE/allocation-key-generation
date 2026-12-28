@@ -1,16 +1,18 @@
 from api.generation.schemas import (
     AllocationKeyGenerated,
     ConsumerGenerated,
+    ConsumerShare,
     CrmDataPreview,
     Generation,
+    GenerationDetail,
     IncompleteMeter,
     IterationGenerated,
+    IterationShares,
     PartialAllocationKeyGenerated,
     PreviewBlocker,
 )
 from core.i18n import translate
 from shared.crm_preflight import Preflight
-from shared.models.crm_models import AllocationKeyModel, ConsumerModel, IterationModel
 from shared.models.local_models import (
     AllocationKeyGeneratedModel,
     ConsumerGeneratedModel,
@@ -24,6 +26,18 @@ def to_generation_schema(generation: GenerationModel) -> Generation:
         id=generation.id,
         name=generation.name,
         status=generation.status,
+    )
+
+
+def to_generation_detail(generation: GenerationModel) -> GenerationDetail:
+    return GenerationDetail(
+        id=generation.id,
+        name=generation.name,
+        status=generation.status,
+        error_message=generation.error_message,
+        error_code=generation.error_code,
+        error_params=generation.error_params,
+        column_mapping=generation.column_mapping,
     )
 
 
@@ -47,6 +61,16 @@ def to_iteration_generated_schema(
     )
 
 
+def _in_order(allocation_key: AllocationKeyGeneratedModel) -> list[IterationGeneratedModel]:
+    return sorted(allocation_key.iterations, key=lambda iteration: iteration.number)
+
+
+def _final_surplus(allocation_key: AllocationKeyGeneratedModel) -> float:
+    """What the key leaves in the end: each iteration's surplus feeds the next one."""
+    iterations = _in_order(allocation_key)
+    return iterations[-1].surplus_total if iterations else 0.0
+
+
 def to_partial_allocation_key_generated_schema(
     allocation_key: AllocationKeyGeneratedModel,
 ) -> PartialAllocationKeyGenerated:
@@ -54,7 +78,21 @@ def to_partial_allocation_key_generated_schema(
         id=allocation_key.id,
         name=allocation_key.name,
         description=allocation_key.description,
-        surplus_total=sum([i.surplus_total for i in allocation_key.iterations]),
+        surplus_total=_final_surplus(allocation_key),
+        iterations=[
+            IterationShares(
+                number=iteration.number,
+                energy_allocated_percentage=iteration.energy_allocated_percentage,
+                consumers=[
+                    ConsumerShare(
+                        name=consumer.name,
+                        energy_allocated_percentage=consumer.energy_allocated_percentage,
+                    )
+                    for consumer in iteration.consumers
+                ],
+            )
+            for iteration in _in_order(allocation_key)
+        ],
     )
 
 
@@ -65,36 +103,8 @@ def to_allocation_key_generated_schema(
         id=allocation_key.id,
         name=allocation_key.name,
         description=allocation_key.description,
-        iterations=[to_iteration_generated_schema(i) for i in allocation_key.iterations],
-        surplus_total=sum([i.surplus_total for i in allocation_key.iterations]),
-    )
-
-
-def to_consumer_crm(consumer: ConsumerGeneratedModel) -> ConsumerModel:
-    return ConsumerModel(
-        name=consumer.name,
-        energy_allocated_percentage=consumer.energy_allocated_percentage,
-        id_community=consumer.id_community,
-    )
-
-
-def to_iteration_crm(iteration: IterationGeneratedModel) -> IterationModel:
-    return IterationModel(
-        number=iteration.number,
-        energy_allocated_percentage=iteration.energy_allocated_percentage,
-        id_community=iteration.id_community,
-        consumers=[to_consumer_crm(c) for c in iteration.consumers],
-    )
-
-
-def to_allocation_key_crm(
-    allocation_key: AllocationKeyGeneratedModel,
-) -> AllocationKeyModel:
-    return AllocationKeyModel(
-        name=allocation_key.name,
-        description=allocation_key.description,
-        id_community=allocation_key.id_community,
-        iterations=[to_iteration_crm(i) for i in allocation_key.iterations],
+        iterations=[to_iteration_generated_schema(i) for i in _in_order(allocation_key)],
+        surplus_total=_final_surplus(allocation_key),
     )
 
 

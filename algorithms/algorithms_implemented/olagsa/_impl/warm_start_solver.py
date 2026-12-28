@@ -17,7 +17,7 @@ class WarmStartSolver:
     tiled across the consumer rows (``shared.data_loading`` builds it with
     ``np.tile``, and so does the surplus carry below), so the allocation is a
     vector times a single ``(1, T)`` row rather than a diagonal matrix times
-    the whole ``(n, T)`` tile. ``_solve`` refuses a ``VA`` that is not tiled.
+    the whole ``(n, T)`` tile. ``solve`` refuses a ``VA`` that is not tiled.
 
     The problem is built once and re-solved with new ``VA`` / ``C`` values,
     but compiled with ``ignore_dpp=True``. Under DPP, cvxpy's compile cost
@@ -47,7 +47,7 @@ class WarmStartSolver:
         self.E = ((self.VAPA - self.C) + cp.abs(self.VAPA - self.C)) / 2
         self.problem = cp.Problem(cp.Minimize(cp.sum(self.E)), constraints)
 
-    def _solve(self, VA: np.ndarray, C: np.ndarray) -> Solution:
+    def solve(self, VA: np.ndarray, C: np.ndarray) -> Solution:
         if not np.array_equal(VA, np.broadcast_to(VA[:1], VA.shape)):
             raise ValueError("VA must repeat one production profile on every consumer row")
         self.va.value = VA[:1]
@@ -92,7 +92,7 @@ class WarmStartSolver:
         current: Solution | None = None
         for i in range(num_iterations):
             if i == 0:
-                current = self._solve(VA * allocation_iteration[i], current_C)
+                current = self.solve(VA * allocation_iteration[i], current_C)
             else:
                 if current is None:
                     raise RuntimeError("current must be populated by the i == 0 branch")
@@ -100,7 +100,7 @@ class WarmStartSolver:
                 surplus_carry = self._surplus_from_previous_iteration(prev_iter.consumers)
                 va_effective = VA * allocation_iteration[i] + surplus_carry
                 current_C = (current_C - current.VAPA + np.abs(current_C - current.VAPA)) / 2
-                current = self._solve(va_effective, current_C)
+                current = self.solve(va_effective, current_C)
             if current.status != "optimal":
                 break
         return current
@@ -120,7 +120,7 @@ class WarmStartSolver:
         iterations: list[Iteration] = []
         for i in range(num_iterations):
             if i == 0:
-                current = self._solve(VA * allocation_iteration[i], current_C)
+                current = self.solve(VA * allocation_iteration[i], current_C)
                 if current.status != "optimal":
                     break
             else:
@@ -130,7 +130,7 @@ class WarmStartSolver:
                 surplus_carry = self._surplus_from_previous_iteration(prev_iter.consumers)
                 va_effective = VA * allocation_iteration[i] + surplus_carry
                 current_C = (current_C - current.VAPA + np.abs(current_C - current.VAPA)) / 2
-                current = self._solve(va_effective, current_C)
+                current = self.solve(va_effective, current_C)
                 if current.status != "optimal":
                     break
             iterations.append(current.to_iteration(allocation_iteration[i]))

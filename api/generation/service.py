@@ -8,8 +8,8 @@ from pydantic import ValidationError
 from algorithms.registry import registry
 from api.generation import upload_shape
 from api.generation.mappers import (
-    to_allocation_key_crm,
     to_allocation_key_generated_schema,
+    to_generation_detail,
     to_generation_schema,
     to_partial_allocation_key_generated_schema,
 )
@@ -20,8 +20,8 @@ from api.generation.schemas import (
     GenerateRequest,
     GenerateResponse,
     Generation,
+    GenerationDetail,
     PartialAllocationKeyGenerated,
-    SaveKey,
 )
 from core import metrics as app_metrics
 from core import storage
@@ -36,7 +36,6 @@ from shared import crm_preflight, problem_size
 from shared.const import DataSource, GenerationStatus
 from shared.crm_meter_repository import CrmMeterRepository
 from shared.crm_preflight import Preflight
-from shared.crm_repository import CRMRepository
 from shared.custom_errors import errors
 from shared.models.local_models import GenerationModel
 
@@ -75,7 +74,6 @@ class GenerationService:
         self.local_session = local_session
         self.crm_session = crm_session
         self.repository = GenerationRepository(local_session)
-        self.crm_repository = CRMRepository(crm_session)
         self.audit_log_service = AuditLogService(crm_session)
 
     async def get_generations(
@@ -87,6 +85,12 @@ class GenerationService:
             page=page, limit=page_size, total=total, total_pages=-(-total // page_size)
         )
         return data, pagination
+
+    async def get_generation(self, id_generation: int) -> GenerationDetail:
+        generation = await self.repository.get_generation(id_generation)
+        if not generation:
+            raise ErrorException(error=errors.generation.GENERATION_NOT_FOUND, status_code=404)
+        return to_generation_detail(generation)
 
     async def get_allocation_keys(
         self, id: int, page: int, page_size: int, query_param: dict
@@ -153,11 +157,14 @@ class GenerationService:
         # and queueing it. The count is approximate and errs high; the worker
         # re-checks the parsed matrix, and a file that cannot be counted here
         # goes through to it.
+        mapping = req.column_mapping
         shape = upload_shape.measure(content, file_name)
         if shape is not None:
             columns, data_rows = shape
-            # One column is the injection profile; every other one is a participant.
-            oversize = problem_size.too_large(max(columns - 1, 0), data_rows)
+            # Without a mapping, one column is the injection profile and every
+            # other one is a participant.
+            participants = max(columns - 1, 0) if mapping is None else len(mapping.consumers)
+            oversize = problem_size.too_large(participants, data_rows)
             if oversize:
                 logger.info("Upload refused for community %d: %s", community_id, oversize)
                 raise ErrorException(error=errors.generation.PROBLEM_TOO_LARGE, status_code=422)
@@ -186,7 +193,8 @@ class GenerationService:
             id_community=community_id,
             file_storage_key=storage_key,
             file_name=file_name,
-            injection_name=req.injection_name,
+            injection_name=req.injection_name if mapping is None else None,
+            column_mapping=None if mapping is None else mapping.model_dump(),
             algorithm_name=meta.name,
             algorithm_version=meta.version,
             inputs=validated_inputs.model_dump(mode="json"),
@@ -210,7 +218,7 @@ class GenerationService:
                     "algorithm_name": meta.name,
                     "algorithm_version": meta.version,
                     "file_name": file_name,
-                    "injection_name": req.injection_name,
+                    "injection_name": model.injection_name,
                 },
             )
         )
@@ -395,28 +403,6 @@ class GenerationService:
             raise ErrorException(error=errors.generation.START_GENERATION, status_code=500) from exc
 
         return GenerateResponse(id=generation_id, status=GenerationStatus.PENDING)
-
-    async def save_key(self, saved_key: SaveKey):
-        # Retrieve it in this database
-        key = await self.repository.get_allocation_key(saved_key.id_key)
-        if not key:
-            raise ErrorException(error=errors.generation.ALLOCATION_KEY_NOT_FOUND, status_code=400)
-        # Refactor it
-        allocation_key = to_allocation_key_crm(key)
-        # Save it in crm database
-        await self.crm_repository.save_allocation_key(allocation_key)
-        await self.crm_session.commit()
-        await self.audit_log_service.log(
-            AuditLogInput(
-                action=AuditActions.ALLOCATION_KEY_SAVED,
-                entity_type="allocation_key",
-                entity_id=str(allocation_key.id),
-                payload={
-                    "local_key_id": saved_key.id_key,
-                    "name": allocation_key.name,
-                },
-            )
-        )
 
     async def delete_generation(self, id_generation):
         generation = await self.repository.get_generation(id_generation)

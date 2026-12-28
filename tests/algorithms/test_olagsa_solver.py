@@ -56,7 +56,7 @@ def _former_allocation(VA: np.ndarray, C: np.ndarray) -> tuple[str, np.ndarray, 
 def test_allocation_matches_the_former_formulation(share):
     C, VA = _data(6, 192)
 
-    solution = WarmStartSolver(C.shape, VA.shape, 200)._solve(VA * share, C)
+    solution = WarmStartSolver(C.shape, VA.shape, 200).solve(VA * share, C)
     status, expected, surplus = _former_allocation(VA * share, C)
 
     assert solution.status == status == "optimal"
@@ -77,7 +77,7 @@ def test_a_reused_solver_follows_each_new_problem():
 
     for share, served in ((1.0, 0.0), (0.3, 0.2), (0.7, 0.5)):
         residual = np.maximum(C - served, 0)
-        solution = solver._solve(VA * share, residual)
+        solution = solver.solve(VA * share, residual)
         _status, expected, _surplus = _former_allocation(VA * share, residual)
         np.testing.assert_allclose(solution.VAP.diagonal(), expected, rtol=0, atol=_SOLVER_TOL)
 
@@ -91,7 +91,7 @@ def test_refuses_a_production_matrix_that_is_not_one_tiled_profile():
     solver = WarmStartSolver(C.shape, VA.shape, 200)
 
     with pytest.raises(ValueError, match="one production profile"):
-        solver._solve(VA, C)
+        solver.solve(VA, C)
 
 
 def test_refuses_mismatched_shapes():
@@ -119,7 +119,7 @@ def test_a_month_of_quarter_hours_compiles_inside_a_small_address_space():
         horizon = 31 * 96
         C = rng.gamma(2.0, 0.5, (20, horizon))
         VA = np.tile(rng.uniform(0.0, 20.0, horizon), (20, 1))
-        print(WarmStartSolver(C.shape, VA.shape, 200)._solve(VA * 0.6, C).status)
+        print(WarmStartSolver(C.shape, VA.shape, 200).solve(VA * 0.6, C).status)
         """
     )
     # One BLAS thread: per-thread buffers would otherwise scale with the CI

@@ -3,6 +3,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from shared.column_mapping import ColumnMapping
 from shared.const import GenerationStatus
 
 
@@ -12,12 +13,40 @@ class Generation(BaseModel):
     status: GenerationStatus = Field(..., description="Status of the generation.")
 
 
-class ConsumerGenerated(BaseModel):
-    id: int = Field(..., description="Unique ID for consumer.")
+class GenerationDetail(Generation):
+    """One generation: how it was started, and why it failed if it did."""
+
+    error_message: str | None = Field(default=None, description="Failure cause, if FAILED.")
+    error_code: str | None = Field(
+        default=None,
+        description=(
+            "Why the uploaded file could not be used: FILE_UNSUPPORTED_FORMAT, FILE_EMPTY,"
+            " FILE_INJECTION_COLUMN_NOT_FOUND, FILE_CONSUMER_COLUMNS_MISSING,"
+            " FILE_NON_NUMERIC_VALUE or FILE_UNREADABLE. Null for any other failure."
+        ),
+    )
+    error_params: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "What `error_code` is about: `columns` (names of the missing file columns), or"
+            " `column` and `row` (1-based data row, header excluded)."
+        ),
+    )
+    column_mapping: ColumnMapping | None = Field(
+        default=None, description="The column mapping the generation was started with, if any."
+    )
+
+
+class ConsumerShare(BaseModel):
     name: str = Field(..., description="Name of the consumer.")
     energy_allocated_percentage: float = Field(
-        ..., description="Energy allocated percentage of the consumer."
+        ...,
+        description="Share of what the iteration hands out, 0 to 1; -1 when it is pro rata.",
     )
+
+
+class ConsumerGenerated(ConsumerShare):
+    id: int = Field(..., description="Unique ID for consumer.")
 
 
 class IterationGenerated(BaseModel):
@@ -30,19 +59,31 @@ class IterationGenerated(BaseModel):
     surplus_total: float = Field(..., description="Total surplus of the iteration.")
 
 
-class PartialAllocationKeyGenerated(BaseModel):
+class IterationShares(BaseModel):
+    """One iteration of a listed key: what crm-backend needs to evaluate the key."""
+
+    number: int = Field(..., description="Number of the iteration, from 1.")
+    energy_allocated_percentage: float = Field(
+        ..., description="Fraction of the whole injection the iteration hands out."
+    )
+    consumers: list[ConsumerShare] = Field(..., description="Consumers of the iteration.")
+
+
+class _KeyGenerated(BaseModel):
     id: int = Field(..., description="Unique ID for generation.")
     name: str = Field(..., description="Name of the generation.")
     description: str = Field(..., description="Description of the generation.")
-    surplus_total: float = Field(..., description="Total surplus of the generation.")
+    surplus_total: float = Field(
+        ..., description="Energy the key leaves unshared, after its last iteration."
+    )
 
 
-class AllocationKeyGenerated(PartialAllocationKeyGenerated):
+class PartialAllocationKeyGenerated(_KeyGenerated):
+    iterations: list[IterationShares] = Field(..., description="Shares of the generated key.")
+
+
+class AllocationKeyGenerated(_KeyGenerated):
     iterations: list[IterationGenerated] = Field(..., description="Iterations of the generation.")
-
-
-class SaveKey(BaseModel):
-    id_key: int = Field(..., description="Unique ID for save.")
 
 
 class GenerateRequest(BaseModel):
@@ -67,9 +108,12 @@ class GenerateRequest(BaseModel):
     """
 
     name: str = Field(..., description="User-facing label for the generation.")
-    injection_name: str = Field(
-        ...,
-        description="Name of the injection (production) column inside the source file.",
+    injection_name: str | None = Field(
+        default=None,
+        description="Name of the injection (production) column, when there is no column mapping.",
+    )
+    column_mapping: ColumnMapping | None = Field(
+        default=None, description="Which column of the source file is what."
     )
     algorithm_name: str = Field(..., description="Algorithm registry key, e.g. 'olagsa'.")
     inputs: dict[str, Any] = Field(

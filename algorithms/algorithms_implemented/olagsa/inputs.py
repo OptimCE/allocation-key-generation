@@ -1,9 +1,9 @@
 from pydantic import Field
 
-from ...base import AlgorithmInput
+from ...base import KeyGenerationInput
 
 
-class OlagsaInput(AlgorithmInput):
+class OlagsaInput(KeyGenerationInput):
     # --- Required runtime inputs ---
     iterations: int = Field(
         ...,
@@ -11,6 +11,13 @@ class OlagsaInput(AlgorithmInput):
         description="PARAMETERS.OLAGSA.ITERATIONS.DESCRIPTION",
         ge=1,
         le=3,
+        json_schema_extra={"ui:section": "main"},
+    )
+
+    standard_only: bool = Field(
+        default=True,
+        title="PARAMETERS.STANDARD_ONLY.TITLE",
+        description="PARAMETERS.OLAGSA.STANDARD_ONLY_DESCRIPTION",
         json_schema_extra={"ui:section": "main"},
     )
 

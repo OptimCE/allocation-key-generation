@@ -137,7 +137,7 @@ class _DummyInput(AlgorithmInput):
 
 
 class _QuickAlgo:
-    async def run(self, inputs, raw_data) -> AlgorithmResult:
+    async def run(self, inputs, raw_data, standard=None) -> AlgorithmResult:
         return AlgorithmResult()
 
 
@@ -145,7 +145,7 @@ def _blocking_algo(release: threading.Event, error: Exception | None = None) -> 
     """An algorithm whose solve blocks its thread until ``release`` is set."""
 
     class _BlockingAlgo:
-        async def run(self, inputs, raw_data) -> AlgorithmResult:
+        async def run(self, inputs, raw_data, standard=None) -> AlgorithmResult:
             if not release.wait(timeout=10):
                 raise TimeoutError("the test never released the solve")
             if error is not None:
@@ -455,7 +455,7 @@ async def test_run_algorithm_reports_a_broken_pool_as_a_solver_crash():
 
     with pytest.raises(dispatcher._SolverCrashError, match="terminated abruptly"):
         await dispatcher._run_algorithm(
-            "pool_fake", _QuickAlgo, _DummyInput(), _make_raw(), _CrashingPool(), slot
+            "pool_fake", _QuickAlgo, _DummyInput(), _make_raw(), None, _CrashingPool(), slot
         )
 
     assert slot.locked() is False
@@ -478,7 +478,7 @@ async def test_a_killed_solver_process_is_reported_as_a_solver_crash():
         with pytest.raises(dispatcher._SolverCrashError):
             await asyncio.wait_for(
                 dispatcher._run_algorithm(
-                    "pool_fake", _QuickAlgo, _DummyInput(), _make_raw(), pool, None
+                    "pool_fake", _QuickAlgo, _DummyInput(), _make_raw(), None, pool, None
                 ),
                 timeout=60,
             )

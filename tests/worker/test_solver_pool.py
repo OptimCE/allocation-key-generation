@@ -57,7 +57,7 @@ class _DummyInput(AlgorithmInput):
 class _FakePoolAlgo:
     """Stand-in implementation: ``run`` is async but does no real awaiting."""
 
-    async def run(self, inputs, raw_data) -> AlgorithmResult:
+    async def run(self, inputs, raw_data, standard=None) -> AlgorithmResult:
         return AlgorithmResult()
 
 
@@ -281,7 +281,7 @@ def test_solve_payloads_survive_pickling():
 
 async def test_run_algorithm_inline_when_no_executor():
     result = await dispatcher._run_algorithm(
-        "pool_fake", _FakePoolAlgo, _DummyInput(), _make_raw(), None, None
+        "pool_fake", _FakePoolAlgo, _DummyInput(), _make_raw(), None, None, None
     )
     assert isinstance(result, AlgorithmResult)
 
@@ -292,7 +292,7 @@ async def test_run_algorithm_uses_executor_and_semaphore(monkeypatch):
     semaphore = asyncio.Semaphore(1)
     with ThreadPoolExecutor(max_workers=1) as ex:
         result = await dispatcher._run_algorithm(
-            "pool_fake", _FakePoolAlgo, _DummyInput(), _make_raw(), ex, semaphore
+            "pool_fake", _FakePoolAlgo, _DummyInput(), _make_raw(), None, ex, semaphore
         )
     assert isinstance(result, AlgorithmResult)
     # Semaphore released after the solve so the pool slot is reusable.
@@ -306,7 +306,7 @@ def test_run_algorithm_subprocess_resolves_and_runs(monkeypatch):
     which must not be invoked from inside a running loop.
     """
     monkeypatch.setattr("algorithms.registry.registry.implementation", lambda name: _FakePoolAlgo)
-    result = dispatcher._run_algorithm_subprocess("pool_fake", _DummyInput(), _make_raw())
+    result = dispatcher._run_algorithm_subprocess("pool_fake", _DummyInput(), _make_raw(), None)
     assert isinstance(result, AlgorithmResult)
 
 

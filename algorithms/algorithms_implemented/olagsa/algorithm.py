@@ -14,6 +14,8 @@ from ...base import (
     AllocationKeyResult,
     ConsumerResult,
     IterationResult,
+    StandardKeys,
+    injection_shares,
 )
 from ...registry import registry
 from ._impl.bestsolution import BestSolution
@@ -29,6 +31,7 @@ class OlagsaAlgorithm(Algorithm[OlagsaInput]):
         self,
         inputs: OlagsaInput,
         raw_data: AlgorithmRawData,
+        standard: StandardKeys | None = None,
     ) -> AlgorithmResult:
         ga = OlagsaGA(
             num_key_iteration=inputs.iterations,
@@ -41,7 +44,7 @@ class OlagsaAlgorithm(Algorithm[OlagsaInput]):
             max_iteration_without_improvement=inputs.max_generations_without_improvement,
         )
 
-        best_solutions = ga.run(raw_data.C, raw_data.VA)
+        best_solutions = ga.run(raw_data.C, raw_data.VA, standard)
         best_solutions.sort(
             key=lambda bs: bs.key.iterations[-1].surplus_total
             if bs.key and bs.key.iterations
@@ -82,7 +85,8 @@ def _to_allocation_key_result(best: BestSolution, consumer_names: list[str]) -> 
             )
         )
 
-    percentages = ",".join(f"{round(it.energy_allocated_percentage, 2)}" for it in iterations)
+    shares = injection_shares([it.energy_allocated_percentage for it in iterations])
+    percentages = ",".join(f"{round(share, 2)}" for share in shares)
     final_surplus = round(iterations[-1].surplus_total, 2) if iterations else 0.0
     name = (
         f"Fitness = {round(best.fitness, 2)} / Pourcentage = ({percentages})"

@@ -21,6 +21,7 @@ class AuditActions:
     GENERATION_SUCCEEDED: Final[AuditAction] = "allocation_key_generation.generation.succeeded"
     GENERATION_FAILED: Final[AuditAction] = "allocation_key_generation.generation.failed"
     GENERATION_DELETED: Final[AuditAction] = "allocation_key_generation.generation.deleted"
+    # No longer written: a generated key is saved by crm-backend, as any other one.
     ALLOCATION_KEY_SAVED: Final[AuditAction] = "allocation_key_generation.allocation_key.saved"
     ALLOCATION_KEY_GENERATED_DELETED: Final[AuditAction] = (
         "allocation_key_generation.allocation_key_generated.deleted"

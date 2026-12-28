@@ -4,6 +4,16 @@ from .consumer import Consumer
 from .iteration import Iteration
 
 
+def clean_shares(shares: np.ndarray) -> np.ndarray:
+    """The solver's shares, without the tiny negative ones its rounding leaves.
+
+    A participant's share is never negative, and crm-backend refuses a key that has one.
+    """
+    kept: np.ndarray = np.maximum(shares, 0.0)
+    kept /= kept.sum()
+    return kept
+
+
 class Solution:
     """Output of a single call to the convex solver.
 
@@ -27,17 +37,6 @@ class Solution:
         self.VAPA = VAPA
         self.E = E
 
-    def _compute_consumer_data(self, iteration: Iteration) -> Iteration:
-        for consumer in iteration.consumers:
-            consumer.consumption_total = float(np.sum(consumer.consumption))
-            consumer.energy_allocated = (
-                iteration.energy_allocated * consumer.energy_allocated_percentage
-            )[0]
-            consumer.energy_allocated_total = float(np.sum(consumer.energy_allocated))
-            consumer.compute_energy_allocated_consumed()
-            consumer.compute_residual_volume_and_surplus()
-        return iteration
-
     def to_iteration(
         self,
         allocation_iteration: float,
@@ -46,7 +45,7 @@ class Solution:
         if money_committed is None:
             money_committed = np.zeros(len(self.C))
 
-        vap_diag = self.VAP.diagonal()
+        vap_diag = clean_shares(self.VAP.diagonal())
         consumers = [
             Consumer(
                 consumption=self.C[i],
@@ -57,7 +56,7 @@ class Solution:
         ]
 
         iteration = Iteration(consumers, self.VA)
-        iteration = self._compute_consumer_data(iteration)
+        iteration.compute_consumers()
         iteration.energy_allocated_percentage = allocation_iteration
         iteration.compute_surplus_total()
         return iteration

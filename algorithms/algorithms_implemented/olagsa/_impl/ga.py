@@ -26,7 +26,9 @@ from collections.abc import Callable
 
 import numpy as np
 
+from ....base import KeyType, StandardKeys
 from .bestsolution import BestSolution
+from .constant_shares import solve_constant_shares
 from .coordinate import Coordinate, Coordinate3D, sum_coordinates_3d
 from .individual import Individual
 from .segment import Segment, Triangle
@@ -199,8 +201,11 @@ class OlagsaGA:
         if solution is None or solution.status != "optimal":
             individual.fitness = 100 * self.PONDERATION_EXCEDENT
         else:
-            individual.fitness = (1 / (np.sum(solution.E) + 1)) * self.PONDERATION_EXCEDENT
+            individual.fitness = self._fitness(np.sum(solution.E))
         return individual
+
+    def _fitness(self, surplus: float) -> float:
+        return (1 / (surplus + 1)) * self.PONDERATION_EXCEDENT
 
     @staticmethod
     def _roulette_wheel(
@@ -301,14 +306,21 @@ class OlagsaGA:
         return Individual(self._crossover_chromosomes(parent_a, parent_b), 0.0)
 
     # ---- Main loop --------------------------------------------------------
-    def run(self, C: np.ndarray, VA: np.ndarray) -> list[BestSolution]:
+    def run(
+        self, C: np.ndarray, VA: np.ndarray, standard: StandardKeys | None = None
+    ) -> list[BestSolution]:
         """Execute the GA and return the best individual of each species.
 
         Parameters
         ----------
         C : ``(num_consumers, T)`` consumption matrix.
         VA : ``(num_consumers, T)`` production matrix broadcast across consumers.
+        standard : what the keys must respect. The algorithm only makes fixed specific
+            shares, and with one vector of them for the whole key there is nothing to
+            breed: the result is a single key.
         """
+        if standard is not None and KeyType.SPECIFIC not in standard.key_types:
+            raise ValueError("no standard key has fixed specific shares, all OLAGSA makes")
         self._C = C
         self._VA = VA
         self._solver = WarmStartSolver(C.shape, VA.shape, self.SOLVER_MAX_ITER)
@@ -320,6 +332,13 @@ class OlagsaGA:
             only = self._evaluate(Individual([1.0], 0.0))
             key = self._solver.solve_key(1, C, VA, only.chromosomes)
             return [BestSolution(only, only.fitness, key)]
+
+        if standard is not None and (standard.full_injection or standard.same_specific_shares):
+            key = solve_constant_shares(self._solver, self.num_key_iteration, C, VA)
+            surplus = key.iterations[-1].surplus_total if key.iterations else 0.0
+            split = Individual([it.energy_allocated_percentage for it in key.iterations], 0.0)
+            split.fitness = self._fitness(surplus)
+            return [BestSolution(split, split.fitness, key)]
 
         population = [self._evaluate(ind) for ind in self._initialize_population()]
         species = self._assign_species(population, self._initialize_species())

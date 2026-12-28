@@ -1,6 +1,7 @@
 # algorithms/base.py
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
@@ -10,6 +11,63 @@ class AlgorithmInput(BaseModel):
     """Base class for all algorithm input schemas."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class KeyGenerationInput(AlgorithmInput):
+    """What every algorithm that makes allocation keys asks for."""
+
+    iterations: int = Field(..., ge=1, le=3)
+    standard_only: bool = Field(
+        default=True,
+        title="PARAMETERS.STANDARD_ONLY.TITLE",
+        description="PARAMETERS.STANDARD_ONLY.DESCRIPTION",
+        json_schema_extra={"ui:section": "main"},
+    )
+
+
+# ---- Standard keys ---------------------------------------------------------
+class KeyType(StrEnum):
+    """How one iteration shares what it hands out, named as in key-rules.json."""
+
+    EGALITARIAN = "EGALITARIAN"
+    SPECIFIC = "SPECIFIC"
+    PRORATA = "PRORATA"
+
+
+# The share of a participant served pro rata: recomputed at every timestep, so there is no
+# figure to give. crm-backend and simulation-key read it the same way.
+PRORATA_SHARE = -1.0
+
+
+@dataclass(frozen=True)
+class StandardKeys:
+    """What a regulator calls a standard key: what an algorithm may generate.
+
+    The worker reads it from the rules of the community's regulator (``shared.key_rules``)
+    and gives it to the algorithm when only standard keys are asked for. That fixed shares
+    add up to 100 % is not in it: the algorithms never do otherwise.
+    """
+
+    max_iterations: int | None  # None: no limit
+    key_types: frozenset[KeyType]
+    full_injection: bool  # every iteration hands out all there is left
+    same_specific_shares: bool  # fixed specific shares are the same at every iteration
+
+
+def injection_shares(stored: list[float]) -> list[float]:
+    """Each iteration's percentage of the injection it still finds.
+
+    ``energy_allocated_percentage`` is a fraction of the WHOLE injection: a key that hands
+    out everything at every iteration is stored 1, 0, 0. People read 100 % at each one.
+    Mirrors ``injectionShares`` in crm-backend (``src/modules/keys/conformity/shares.ts``).
+    """
+    shares: list[float] = []
+    released = 0.0
+    for fraction in stored:
+        reserve = 1 - released
+        shares.append(1.0 if reserve <= 1e-9 else fraction / reserve)
+        released += fraction
+    return shares
 
 
 # ---- Raw data (loaded once by the worker before invoking the algorithm) ----
@@ -129,8 +187,11 @@ class Algorithm[InputT: AlgorithmInput](ABC):
         self,
         inputs: InputT,
         raw_data: AlgorithmRawData,
+        standard: StandardKeys | None = None,
     ) -> AlgorithmResult:
         """Execute the algorithm against validated inputs and pre-loaded data.
+
+        With ``standard``, every key of the result respects it.
 
         Must be a pure function: no DB access, no network I/O. The worker
         owns data loading and result persistence.

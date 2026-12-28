@@ -14,6 +14,8 @@ from ...base import (
     AllocationKeyResult,
     ConsumerResult,
     IterationResult,
+    StandardKeys,
+    injection_shares,
 )
 from ...registry import registry
 from ._impl.generator import BruteForceGenerator
@@ -30,8 +32,9 @@ class BruteForceAlgorithm(Algorithm[BruteForceInput]):
         self,
         inputs: BruteForceInput,
         raw_data: AlgorithmRawData,
+        standard: StandardKeys | None = None,
     ) -> AlgorithmResult:
-        generator = BruteForceGenerator(nb_iterations=inputs.iterations)
+        generator = BruteForceGenerator(nb_iterations=inputs.iterations, standard=standard)
         root_nodes = generator.generate(raw_data.C, raw_data.VA)
 
         keys: list[AllocationKeyResult] = []
@@ -90,7 +93,8 @@ def _flatten_node(root: Node, consumer_names: list[str]) -> list[AllocationKeyRe
 
 
 def _build_key(iterations: list[IterationResult], algo_names: list[str]) -> AllocationKeyResult:
-    pct_strs = ",".join(f"{round(it.energy_allocated_percentage, 2)}" for it in iterations)
+    shares = injection_shares([it.energy_allocated_percentage for it in iterations])
+    pct_strs = ",".join(f"{round(share, 2)}" for share in shares)
     final_surplus = round(iterations[-1].surplus_total, 2) if iterations else 0.0
     joined = " - ".join(algo_names)
 

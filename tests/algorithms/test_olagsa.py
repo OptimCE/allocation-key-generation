@@ -65,14 +65,14 @@ async def test_single_iteration_does_not_breed_a_population(raw_data, monkeypatc
     whatever the population size and generation count.
     """
     calls = 0
-    original = WarmStartSolver._solve
+    original = WarmStartSolver.solve
 
     def counting_solve(self, *args):
         nonlocal calls
         calls += 1
         return original(self, *args)
 
-    monkeypatch.setattr(WarmStartSolver, "_solve", counting_solve)
+    monkeypatch.setattr(WarmStartSolver, "solve", counting_solve)
     inputs = OlagsaInput(iterations=1, generations=25, population_size=50)
 
     await OlagsaAlgorithm().run(inputs, raw_data)

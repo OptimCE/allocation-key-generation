@@ -40,6 +40,30 @@ Each algorithm declares a Pydantic input schema that is served as JSON Schema so
 the frontend can render a matching dynamic form, with field labels localized per
 request.
 
+### Standard keys
+
+Both algorithms offer `standard_only`, on by default: they then generate only keys
+that the community's regulator considers standard. The worker reads what that means
+in the shared `reference/key-rules.json` (`KEY_RULES_CONFIG_PATH`): how many
+iterations, which types of key, whether each iteration hands out all that is left,
+whether a fixed specific key keeps its percentages.
+
+- `brute_force` enumerates 3, 9 or 27 keys for 1, 2 or 3 iterations.
+- `olagsa` yields one key. It looks for a single set of shares, the same at every
+  iteration, so there is no split of the injection left for the genetic algorithm:
+  its hyperparameters have no effect.
+- A regulator without an entry in the file has no standard keys: the option does
+  nothing, and no other regulator's rules are applied.
+- Without the option most keys are non-standard: with 4 participants, 5 of the 99
+  keys of `brute_force` with 2 iterations are standard, and none of `olagsa`'s.
+
+This service does not say whether a key is standard: crm-backend does
+(`POST /keys/conformity`), for generated keys as for any other. It also saves them
+(`POST /keys`), so this service only reads the CRM's keys, members and meters.
+
+A pro rata share is reported as `-1`: it changes every quarter of an hour. The
+`surplus_total` of a key is what its last iteration leaves.
+
 ## Architecture
 
 The service is split into two deployables that share one codebase:
@@ -86,13 +110,101 @@ prefix is added by the gateway). Interactive OpenAPI docs (`/docs`, `/redoc`,
 | `GET` | `/algorithms/{algorithm_name}` | Get one algorithm's localized input schema |
 | `GET` | `/key/{id_key}` | Get a single generated allocation key |
 | `GET` | `/{id}` | List the keys produced by a generation (paginated) |
-| `POST` | `/` | Start a generation (`multipart/form-data`: `file`, `name`, `injection_name`, `algorithm_name`, `inputs`) |
-| `POST` | `/save` | Save a generated key back to the CRM |
+| `GET` | `/generation/{id_generation}` | Get one generation: its status, its failure cause, its column mapping |
+| `POST` | `/` | Start a generation (`multipart/form-data`: `file`, `name`, `injection_name` or `column_mapping`, `algorithm_name`, `inputs`) |
 | `DELETE` | `/generation/{id_generation}` | Delete an entire generation |
 | `DELETE` | `/key/{id_key}` | Delete a single key |
 
 Health probes live under `/health`: `GET /health/liveness`,
 `GET /health/readiness` (checks the database and NATS), and `GET /health/health`.
+
+## File format
+
+`POST /` takes a CSV (`.csv`) or an Excel workbook (`.xlsx`, its first sheet) of
+at most 50 MB: one header row, then one row per timestep, oldest first. Each
+column holds the energy of one series, in **kWh per timestep**.
+
+- **Layout of a CSV.** The delimiter (comma, semicolon or tab) and the decimal
+  separator (point or comma) are recognised. The text is UTF-8, with or without
+  a BOM, or else Windows-1252. Above the header, a line starting with `#` is a
+  comment when it has nothing in its other fields; `#id;Alice;Bob` is a header.
+- **Dates.** A first column named `timestamp`, `date`, `datetime`, `horodatage`,
+  `date/heure` or `datum`, or whose cells are mostly dates, says when each row
+  is. It is never read as data, and the service does not use it: the order of
+  the rows is what counts.
+- **Values.** Every cell of the columns that are used must hold a number. An
+  empty or textual one fails the generation; write `0` where there is nothing.
+- **Ambiguous numbers.** `1.234` is read as a decimal number, like `1,234`. But
+  when the file writes its decimals with the other separator (`0,5` somewhere),
+  it could as well be 1234: it is refused (`FILE_NON_NUMERIC_VALUE`) rather than
+  guessed.
+
+Which column is what is said in one of two ways.
+
+### By column name
+
+`injection_name` names the one column holding the shared production, and every
+other column is a participant of the generated key, named by its header.
+
+```text
+Date;Alice;Bob;Production
+01/03/2025 00:00;0,125;0;1,5
+01/03/2025 00:15;0,130;0,040;1,2
+```
+
+### With a column mapping
+
+`column_mapping`, a JSON text, says it instead, whatever the headers are.
+`injection_name` is then not needed, and ignored.
+
+```json
+{
+  "consumers": {
+    "Alice": "consumption:541448200000000001",
+    "Bob": "consumption:541448200000000002"
+  },
+  "injection": ["injection:541448200000000003"]
+}
+```
+
+- `consumers`: the file column of each participant, by its name in the key. Only
+  these columns become participants of the generated key, under these names.
+- `injection`: one or more columns, summed row by row into the shared
+  production.
+- A column can be used once only (error 2026).
+
+### The canonical file
+
+The CRM turns the files of the network operators (RESA, ORES) and generic tables
+into one format, with `POST /sharing_operations/consumptions/normalize`. It is
+read as it is, with a column mapping:
+
+```text
+#optimce-consumption-v1;format=ores;restored_cells=0
+timestamp,consumption:541448200000000001,consumption:541448200000000002,injection:541448200000000003
+2025-03-01T00:00:00Z,0.125,0.000,1.5
+2025-03-01T00:15:00Z,0.130,0.040,1.2
+```
+
+One `#` line, the header, then one row per quarter-hour. `timestamp` is the
+start of the quarter-hour, in UTC; it is empty when the source had no dates. The
+columns are `consumption:<EAN>` (what a meter draws), `injection:<EAN>` (what it
+injects) and `series:<label>` (a column of a generic table).
+
+### When the file cannot be used
+
+The generation ends `FAILED`. `GET /generation/{id_generation}` then carries
+`error_code` and `error_params` for the web app to translate, next to the
+technical `error_message`:
+
+| `error_code` | Meaning | `error_params` |
+|---|---|---|
+| `FILE_UNSUPPORTED_FORMAT` | Neither `.csv` nor `.xlsx`; a legacy `.xls` too |  |
+| `FILE_EMPTY` | No header, or no row under it |  |
+| `FILE_INJECTION_COLUMN_NOT_FOUND` | A production column is not in the file | `columns` |
+| `FILE_CONSUMER_COLUMNS_MISSING` | A participant has no column in the file | `columns` |
+| `FILE_NON_NUMERIC_VALUE` | A cell is empty or not a number | `column`, `row` (1 = first data row) |
+| `FILE_UNREADABLE` | Anything else, a damaged workbook for instance |  |
 
 ## Project Structure
 
@@ -151,6 +263,7 @@ Configuration is read from a `.env.<ENV>` file selected by the `ENV` variable
 | `CRM_DATABASE_URL` | Async DSN for the CRM database (`postgresql+asyncpg://…`) |
 | `LOCAL_DATABASE_URL` | Async DSN for the service's own database |
 | `NATS_URL` | NATS server URL (required outside local/test) |
+| `KEY_RULES_CONFIG_PATH` | The shared `reference/key-rules.json`; required by the worker in a container |
 | `STORAGE_ENDPOINT` | S3-compatible endpoint (e.g. MinIO); required outside local/test |
 | `STORAGE_BUCKET` | Object storage bucket (default `crm-files`) |
 | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` | Object storage credentials |

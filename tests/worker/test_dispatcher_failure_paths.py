@@ -27,6 +27,7 @@ still needs to read the file.
 
 from __future__ import annotations
 
+import dataclasses
 from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
@@ -118,12 +119,12 @@ def _make_snapshot(
 
 
 class _FakeAlgoSuccess:
-    async def run(self, inputs, raw_data):
+    async def run(self, inputs, raw_data, standard=None):
         return AlgorithmResult()
 
 
 class _FakeAlgoRaises:
-    async def run(self, inputs, raw_data):
+    async def run(self, inputs, raw_data, standard=None):
         raise RuntimeError("boom")
 
 
@@ -258,6 +259,74 @@ async def test_handler_calls_save_failure_when_algorithm_raises(
     assert args[0] == 42
     assert args[1].startswith("algorithm_failed:")
     delete.assert_awaited_once_with(_TEST_STORAGE_KEY)
+
+
+# ---------------------------------------------------------------------------
+# A file that cannot be used — deterministic, FAILED with a code to translate
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "file_name", "error_code", "error_params"),
+    [
+        (b"production,A\n1,2\n", "data.ods", "FILE_UNSUPPORTED_FORMAT", None),
+        (b"production,A\n", "data.csv", "FILE_EMPTY", None),
+        (b"P,A\n1,2\n", "data.csv", "FILE_INJECTION_COLUMN_NOT_FOUND", {"columns": ["production"]}),
+        (b"production\n1\n", "data.csv", "FILE_CONSUMER_COLUMNS_MISSING", {"columns": []}),
+        (b"production,A\n1,\n", "data.csv", "FILE_NON_NUMERIC_VALUE", {"column": "A", "row": 1}),
+        (b"not a workbook", "data.xlsx", "FILE_UNREADABLE", None),
+    ],
+    ids=["format", "empty", "injection", "consumers", "value", "unreadable"],
+)
+async def test_handler_codes_the_failure_of_a_file_it_cannot_use(
+    content, file_name, error_code, error_params, monkeypatch, patched_save, patched_storage
+):
+    save_success, save_failure = patched_save
+    download, delete = patched_storage
+    download.return_value = content
+    snapshot = dataclasses.replace(_make_snapshot(), file_name=file_name)
+    monkeypatch.setattr(dispatcher, "_snapshot_generation", AsyncMock(return_value=snapshot))
+    msg = FakeMsg(_make_event_bytes(generation_id=1))
+
+    await dispatcher._make_handler(_make_meta())(msg)
+
+    assert msg.acked is True
+    assert msg.naked is False
+    save_failure.assert_awaited_once()
+    args, kwargs = save_failure.await_args
+    assert args[1].startswith("parse_failed")
+    assert kwargs["error_code"] == error_code
+    assert kwargs.get("error_params") == error_params
+    save_success.assert_not_awaited()
+    delete.assert_awaited_once_with(_TEST_STORAGE_KEY)
+
+
+async def test_handler_parses_by_the_column_mapping(monkeypatch, patched_save, patched_storage):
+    _save_success, save_failure = patched_save
+    download, _delete = patched_storage
+    download.return_value = (
+        b"#optimce-consumption-v1;format=ores;restored_cells=0\n"
+        b"timestamp,consumption:1,consumption:2,inj:1,inj:2\n2025-03-01T00:00:00Z,0.5,9,1,2\n"
+    )
+    snapshot = dataclasses.replace(
+        _make_snapshot(),
+        injection_name=None,
+        column_mapping={"consumers": {"Alice": "consumption:1"}, "injection": ["inj:1", "inj:2"]},
+    )
+    monkeypatch.setattr(dispatcher, "_snapshot_generation", AsyncMock(return_value=snapshot))
+    algorithm = MagicMock()
+    algorithm.return_value.run = AsyncMock(return_value=AlgorithmResult())
+    monkeypatch.setattr(
+        "algorithms.registry.registry.implementation", MagicMock(return_value=algorithm)
+    )
+
+    await dispatcher._make_handler(_make_meta())(FakeMsg(_make_event_bytes(generation_id=1)))
+
+    save_failure.assert_not_awaited()
+    raw = algorithm.return_value.run.await_args.args[1]
+    assert raw.consumer_names == ["Alice"]
+    assert raw.C.tolist() == [[0.5]]
+    assert raw.VA.tolist() == [[3]]
 
 
 # ---------------------------------------------------------------------------

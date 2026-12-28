@@ -9,6 +9,7 @@ pin the keys to the former implementation (``_brute_force_former.py``) and
 keep the memory from growing back.
 """
 
+import re
 import tracemalloc
 
 import numpy as np
@@ -16,7 +17,7 @@ import pytest
 
 from algorithms.algorithms_implemented.brute_force.algorithm import BruteForceAlgorithm
 from algorithms.algorithms_implemented.brute_force.inputs import BruteForceInput
-from algorithms.base import AlgorithmRawData
+from algorithms.base import AlgorithmRawData, AlgorithmResult, injection_shares
 from tests.algorithms._brute_force_former import run_former
 
 _QUARTER_HOURS = 96
@@ -81,6 +82,25 @@ def _cases() -> dict[str, tuple[np.ndarray, np.ndarray, list[str]]]:
 _CASES = _cases()
 
 
+def _as_reported_now(former: AlgorithmResult) -> AlgorithmResult:
+    """The former keys, with the two things that are told differently since.
+
+    A pro rata iteration is reported as such (-1), where it was the average of its shares.
+    And the name gives each iteration's percentage of the injection it still finds.
+    """
+    for key in former.keys:
+        functions, _, figures = key.name.partition(" / ")
+        for function, iteration in zip(functions.split(" - "), key.iterations, strict=True):
+            if function == "prorata":
+                for consumer in iteration.consumers:
+                    consumer.energy_allocated_percentage = -1.0
+        stored = [it.energy_allocated_percentage for it in key.iterations]
+        told = ",".join(f"{round(share, 2)}" for share in injection_shares(stored))
+        figures = re.sub(r"\(.*?\)", f"({told})", figures)
+        key.name = f"{functions} / {figures}"
+    return former
+
+
 @pytest.mark.parametrize("iterations", [1, 2, 3])
 @pytest.mark.parametrize("case", list(_CASES))
 async def test_keys_are_the_former_implementations(case: str, iterations: int) -> None:
@@ -93,7 +113,7 @@ async def test_keys_are_the_former_implementations(case: str, iterations: int) -
     )
 
     assert len(result.keys) == _NUM_KEYS[iterations]
-    assert result.model_dump() == expected.model_dump()
+    assert result.model_dump() == _as_reported_now(expected).model_dump()
 
 
 async def _peak_traced_bytes(num_consumers: int, timesteps: int) -> int:

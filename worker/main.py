@@ -32,6 +32,7 @@ from core.logging import configure_logging
 from core.queue.init import close_nats, get_jetstream, init_nats
 from core.realtime import log_realtime_state
 from core.tracing import setup_tracer_provider
+from shared import key_rules
 from worker import dispatcher
 
 logger = logging.getLogger(__name__)
@@ -295,6 +296,8 @@ async def main() -> None:
     # see core/realtime/bus.py. Must come after configure_logging().
     log_realtime_state("allocation-key-generation-worker")
     setup_tracer_provider()
+    # Without the rules file no standard key can be made: stop here, not at the first run.
+    key_rules.load()
 
     # Heavy import path: pulls numpy/cvxpy/pandas via each algorithm's
     # algorithm.py module, and registers implementation classes.

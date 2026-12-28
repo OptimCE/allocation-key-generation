@@ -36,7 +36,11 @@
       "CRM_NO_CONSUMERS": "Kein Zähler hat in diesem Zeitraum Energie bezogen (Code: 2021)",
       "CRM_RANGE_TOO_LARGE": "Der gewählte Zeitraum enthält zu viele Messwerte, bitte kürzen Sie ihn (Code: 2022)",
       "GET_CRM_PREVIEW": "Die Messdaten konnten nicht geprüft werden (Code: 2023)",
-      "PROBLEM_TOO_LARGE": "Zu viele Daten für eine einzelne Generierung (Teilnehmer × Zeitschritte), bitte kürzen Sie den Zeitraum oder verringern Sie die Anzahl der Teilnehmer (Code: 2024)"
+      "PROBLEM_TOO_LARGE": "Zu viele Daten für eine einzelne Generierung (Teilnehmer × Zeitschritte), bitte kürzen Sie den Zeitraum oder verringern Sie die Anzahl der Teilnehmer (Code: 2024)",
+      "INVALID_COLUMN_MAPPING": "Die Spaltenzuordnung ist ungültig (Code: 2025)",
+      "COLUMN_MAPPED_TWICE": "Eine Spalte der Datei kann nur einmal verwendet werden. Mehrfach verwendet: {columns} (Code: 2026)",
+      "INJECTION_NAME_REQUIRED": "Geben Sie die Einspeisungsspalte an oder ordnen Sie die Spalten der Datei zu (Code: 2027)",
+      "GET_GENERATION": "Die Generierung konnte nicht abgerufen werden (Code: 2028)"
     }
   },
   "ALGORITHMS": {
@@ -48,7 +52,12 @@
     }
   },
   "PARAMETERS": {
+    "STANDARD_ONLY": {
+      "TITLE": "Nur Standardschlüssel",
+      "DESCRIPTION": "Nur Schlüssel erzeugen, die der Regulator Ihrer Gemeinschaft als Standard ansieht. Ohne diese Option sind die meisten Schlüssel keine Standardschlüssel."
+    },
     "OLAGSA": {
+      "STANDARD_ONLY_DESCRIPTION": "Nur einen Schlüssel erzeugen, den der Regulator Ihrer Gemeinschaft als Standard ansieht. OLAGSA sucht dann eine einzige Reihe von Anteilen, die bei jeder Iteration gleich ist, und die erweiterten Optionen haben keine Wirkung.",
       "ITERATIONS": {
         "TITLE": "Anzahl der Iterationen",
         "DESCRIPTION": "Anzahl der Iterationen des erzeugten Verteilungsschlüssels. Muss 1, 2 oder 3 sein. Bei 1 Iteration wird die gesamte Produktion in einem Durchgang verteilt, und die erweiterten Optionen haben keine Wirkung."
